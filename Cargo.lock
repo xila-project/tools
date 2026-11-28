@@ -2030,6 +2030,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xila-tools-host-block-device"
+version = "0.1.0"
+dependencies = [
+ "xila-file-system",
+ "xila-io-error",
+ "xila-shared",
+]
+
+[[package]]
 name = "xila-tools-image"
 version = "0.1.0"
 dependencies = [
@@ -2042,6 +2051,7 @@ dependencies = [
  "xila-little-fs",
  "xila-memory",
  "xila-shared",
+ "xila-tools-host-block-device",
  "xila-users",
 ]
 

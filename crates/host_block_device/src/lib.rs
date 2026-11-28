@@ -1,8 +1,17 @@
-//! A block device backed by a host file, for building images on the host.
+//! A Xila block device backed by a host file.
+//!
+//! The block count is fixed when the device is opened: the file does not grow
+//! or shrink while the drive is open. If a thread panics while holding the
+//! file mutex, the mutex stays poisoned, every call returns
+//! [`Kind::ResourceBusy`], and [`FileDrive::close`] does nothing. After
+//! unmount, every access fails with [`Kind::DeviceUnavailable`]. The mutex
+//! only serializes the threads of this process: it does not protect the file
+//! against a second process (see
+//! <https://github.com/xila-project/platforms/issues/268>).
 
 use file_system::{
     ControlCommand, ControlCommandIdentifier, DirectBaseOperations, DirectBlockDevice,
-    MountOperations, Size,
+    MountOperations, Position, Size,
     block_device::{ERASE, GET_BLOCK_COUNT, GET_BLOCK_SIZE},
 };
 use io_error::Kind;
@@ -18,11 +27,15 @@ use std::{
 /// Block device over an existing host file, with 512-byte blocks unless
 /// opened with [`FileDrive::open_with_block_size`].
 ///
-/// The file is never created or resized: create it with its final size first.
-/// Reads and writes outside the file fail with [`Kind::InvalidArgument`]
-/// instead of being shortened or extending it, and they transfer the whole
-/// buffer or fail. [`FileDrive::close`] releases the file even when the drive
-/// itself must stay alive, as LittleFS requires `'static` devices.
+/// Create the file at its final size before opening the drive. Reads and
+/// writes outside that size fail with [`Kind::InvalidArgument`]. A successful
+/// read or write transfers the whole buffer. [`FileDrive::close`] releases the
+/// file when the drive itself must stay alive for a `'static` reference.
+///
+/// File operations block the host thread while another operation holds the
+/// file mutex. The mutex covers each seek and transfer, and the driver releases
+/// it before returning to the caller. A patterned write and a flash erase both
+/// fill a 4 KiB stack buffer, even when the pattern is smaller.
 ///
 /// The drive rewrites in place and does not support erasing, unless
 /// [`FileDrive::with_flash_erase`] makes it erase like NOR flash.
@@ -120,7 +133,7 @@ impl FileDrive {
         self.block_size
     }
 
-    /// Close the file. Later operations fail with [`Kind::DeviceUnavailable`].
+    /// Close the file. Subsequent access to the file fails with [`Kind::DeviceUnavailable`].
     pub fn close(&self) {
         if let Ok(mut file) = self.file.lock() {
             file.take();
@@ -195,6 +208,10 @@ impl FileDrive {
 }
 
 impl DirectBaseOperations for FileDrive {
+    /// Read the whole `buffer` from `position`.
+    ///
+    /// A non-empty read at exactly the end of the file fails with
+    /// [`Kind::InvalidArgument`]; it does not return a short count.
     fn read(
         &self,
         _: &mut Context<'_>,
@@ -234,6 +251,11 @@ impl DirectBaseOperations for FileDrive {
         position: Size,
     ) -> Poll<io_error::Result<usize>> {
         file_system::ready(|| self.fill(pattern, count, position))
+    }
+
+    fn set_position(&self, current: Size, position: &Position) -> io_error::Result<Size> {
+        let length = self.with_file(|file| Ok(file.length))?;
+        file_system::block_device::set_position(current, position, length)
     }
 
     fn flush(&self, _: &mut Context<'_>) -> Poll<io_error::Result<()>> {
@@ -351,6 +373,31 @@ mod tests {
         assert_eq!(drive.read_sync(&mut buffer, 2040).unwrap(), 8);
         drive.unmount().unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 4 * 512);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn position_uses_the_callers_offset_and_fixed_file_length() {
+        let path = temporary_file(2048);
+        let drive = FileDrive::open(&path).unwrap();
+        drive.write_sync(b"Xila", 1000).unwrap();
+        assert_eq!(drive.set_position(32, &Position::Current(16)), Ok(48));
+        assert_eq!(drive.set_position(32, &Position::End(-16)), Ok(2032));
+        assert_eq!(drive.set_position(0, &Position::Start(2048)), Ok(2048));
+        // One byte past the end fails, like Core's `set_position` rule.
+        assert_eq!(
+            drive.set_position(0, &Position::Start(2049)),
+            Err(Kind::InvalidArgument)
+        );
+        assert_eq!(
+            drive.set_position(0, &Position::Current(-1)),
+            Err(Kind::InvalidArgument)
+        );
+        assert_eq!(
+            drive.set_position(0, &Position::End(1)),
+            Err(Kind::InvalidArgument)
+        );
+        drive.close();
         std::fs::remove_file(path).unwrap();
     }
 

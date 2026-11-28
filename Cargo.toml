@@ -11,6 +11,7 @@ repository = "https://github.com/xila-project/tools"
 
 [workspace.dependencies]
 # - Tools crates
+host_block_device = { package = "xila-tools-host-block-device", path = "crates/host_block_device" }
 image = { package = "xila-tools-image", path = "crates/image" }
 
 # - Core (keep the same URLs and `branch = "main"` as the other Xila repositories
