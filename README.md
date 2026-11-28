@@ -115,6 +115,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | Crate | Responsibility |
 | --- | --- |
 | `xila-tools-image` (`crates/image`) | Image engine library: profiles, staging, image geometry (MBR or raw, block size), a host file-backed drive and memory manager, LittleFS population and verification |
+| `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 
 ## Place in the Xila dependency graph
@@ -126,11 +127,13 @@ core, package_manager ← tools ← platforms
 ```
 
 `tools` depends on Core and `package_manager` only, never on Platforms or
-Applications. Platforms depends on the `xila-tools-image` library through Git
-(`branch = "main"`), so its `Cargo.lock` pins `tools` and unifies Core with the
-firmware: an image is always built by the Core revision of the firmware that
-mounts it. Platforms keeps its profiles, shortcuts and repositories and a thin
-image builder that passes them to the library.
+Applications. Platforms depends on the `xila-tools-image` and
+`xila-tools-host-block-device` libraries through Git (`branch = "main"`), so
+its `Cargo.lock` pins `tools` and unifies Core with the firmware: an image is
+always built by the Core revision of the firmware that mounts it. Platforms
+keeps its profiles, shortcuts and repositories and a thin image builder that
+passes them to the library. `FileDrive` stays re-exported from
+`xila-tools-image` for existing callers.
 
 ## Development
 

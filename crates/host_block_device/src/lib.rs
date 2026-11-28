@@ -1,4 +1,13 @@
 //! A Xila block device backed by a host file.
+//!
+//! The block count is fixed when the device is opened: the file does not grow
+//! or shrink while the drive is open. If a thread panics while holding the
+//! file mutex, the mutex stays poisoned, every call returns
+//! [`Kind::ResourceBusy`], and [`FileDrive::close`] does nothing. After
+//! unmount, every access fails with [`Kind::DeviceUnavailable`]. The mutex
+//! only serializes the threads of this process: it does not protect the file
+//! against a second process (see
+//! <https://github.com/xila-project/platforms/issues/268>).
 
 use file_system::{
     ControlCommand, ControlCommandIdentifier, DirectBaseOperations, DirectBlockDevice,
@@ -25,8 +34,8 @@ use std::{
 ///
 /// File operations block the host thread while another operation holds the
 /// file mutex. The mutex covers each seek and transfer, and the driver releases
-/// it before returning to the caller. A patterned write uses a 4 KiB stack
-/// buffer.
+/// it before returning to the caller. A patterned write and a flash erase both
+/// fill a 4 KiB stack buffer, even when the pattern is smaller.
 ///
 /// The drive rewrites in place and does not support erasing, unless
 /// [`FileDrive::with_flash_erase`] makes it erase like NOR flash.
@@ -199,6 +208,10 @@ impl FileDrive {
 }
 
 impl DirectBaseOperations for FileDrive {
+    /// Read the whole `buffer` from `position`.
+    ///
+    /// A non-empty read at exactly the end of the file fails with
+    /// [`Kind::InvalidArgument`]; it does not return a short count.
     fn read(
         &self,
         _: &mut Context<'_>,
@@ -242,14 +255,7 @@ impl DirectBaseOperations for FileDrive {
 
     fn set_position(&self, current: Size, position: &Position) -> io_error::Result<Size> {
         let length = self.with_file(|file| Ok(file.length))?;
-        let position = match position {
-            Position::Start(position) => Some(*position),
-            Position::Current(offset) => current.checked_add_signed(*offset),
-            Position::End(offset) => length.checked_add_signed(*offset),
-        };
-        position
-            .filter(|position| *position <= length)
-            .ok_or(Kind::InvalidArgument)
+        file_system::block_device::set_position(current, position, length)
     }
 
     fn flush(&self, _: &mut Context<'_>) -> Poll<io_error::Result<()>> {
@@ -378,6 +384,11 @@ mod tests {
         assert_eq!(drive.set_position(32, &Position::Current(16)), Ok(48));
         assert_eq!(drive.set_position(32, &Position::End(-16)), Ok(2032));
         assert_eq!(drive.set_position(0, &Position::Start(2048)), Ok(2048));
+        // One byte past the end fails, like Core's `set_position` rule.
+        assert_eq!(
+            drive.set_position(0, &Position::Start(2049)),
+            Err(Kind::InvalidArgument)
+        );
         assert_eq!(
             drive.set_position(0, &Position::Current(-1)),
             Err(Kind::InvalidArgument)

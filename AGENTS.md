@@ -51,6 +51,9 @@ All task names use `<namespace>:<command>`.
   keep images byte-for-byte reproducible. `build` and `build_profile` keep the
   MBR layout on 512-byte blocks; raw images must match the geometry and
   LittleFS options of the firmware that mounts them.
+- `crates/host_block_device` (`xila-tools-host-block-device`): the host
+  file-backed block device driver. Platforms uses it for its std file drive;
+  `xila-tools-image` re-exports its `FileDrive`.
 - `crates/command_line` (`xila-tools`): the `xila` executable. It parses
   arguments with getargs-derive (as `package_manager` does) and calls the
   libraries; `xila package` embeds `package_manager`'s `xila-package` command
