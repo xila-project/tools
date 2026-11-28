@@ -1,0 +1,13 @@
+[package]
+name = "xila-tools-host-block-device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Xila block device backed by a host file"
+
+[dependencies]
+file_system = { workspace = true }
+io_error = { workspace = true }
+shared = { workspace = true }

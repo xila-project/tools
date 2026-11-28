@@ -20,13 +20,12 @@
 //! the Core revision of the executable that links it. That executable must
 //! install the Xila memory manager with [`instantiate_global_allocator!`].
 
-mod drive;
 mod memory;
 mod populate;
 mod profile;
 mod source;
 
-pub use drive::FileDrive;
+pub use host_block_device::FileDrive;
 pub use memory::HostMemoryManager;
 pub use profile::{Profile, ProfileFile, ProfileSources, Staging, package_identifier, stage};
 
