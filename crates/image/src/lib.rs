@@ -33,8 +33,8 @@ pub use profile::{Profile, ProfileFile, ProfileSources, Staging, package_identif
 pub extern crate memory as memory_crate;
 
 use file_system::{
-    DirectBaseOperations, DirectBlockDevice, XILA_DISK_SIGNATURE,
-    mbr::{Mbr, PartitionKind, create_partition_device},
+    DirectBaseOperations, DirectBlockDevice,
+    mbr::{Mbr, PartitionKind, XILA_DISK_SIGNATURE, create_partition_device},
 };
 use std::{
     error::Error,
