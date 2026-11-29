@@ -8,6 +8,10 @@ Each tool keeps its engine in a library crate under `crates/`, so that other
 repositories can reuse the exact same code, and the command line only parses
 arguments and calls those libraries.
 
+# Design decisions
+
+Read `documentation/decisions/` before you change a design that a record covers, and add or supersede a record when you make a design choice.
+
 # Dependency direction
 
 `A ← B` means B depends on A.
