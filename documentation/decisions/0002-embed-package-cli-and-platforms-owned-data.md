@@ -12,7 +12,7 @@ Packaging, signing, verification, manifest and registry logic belongs to package
 
 ## Decision
 
-`xila package ...` embeds package_manager's `xila-package` command line, exposed as a library (package_manager record 0012). No packaging code is copied into Tools. The image library receives profiles, shortcuts, repositories and other image data as paths or values. Platforms keeps its profiles in `tools/fs_image` and passes them to `xila image build`. A tool sometimes needs a host implementation of a Core contract, for example a file-backed drive or a memory manager. It writes a small one here or uses Core's. Tools may depend on Core and package_manager only. It must never depend on Platforms or Applications. Platforms consumes Tools. That would create a cycle. The overall dependency direction of the Xila repositories is recorded in the workspace repository.
+`xila package ...` embeds package_manager's `xila-package` command line, exposed as a library (package_manager record 0012). No packaging code is copied into Tools. The image library receives profiles, shortcuts, repositories and other image data as paths or values. Platforms keeps its profiles in `tools/fs_image` and passes them to `xila image build`. A tool sometimes needs a host implementation of a Core contract, for example a file-backed drive or a memory manager. It writes a small one here or uses Core's. Tools may depend on Core and package_manager only. It must never depend on Platforms or Applications. Platforms consumes Tools, so such a dependency would create a cycle. The overall dependency direction of the Xila repositories is recorded in the workspace repository.
 
 ## Impact on the design priorities
 
