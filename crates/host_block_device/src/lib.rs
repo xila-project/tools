@@ -91,16 +91,7 @@ impl FileDrive {
     /// [`io::ErrorKind::WouldBlock`].
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
-        file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("disk image '{}' is already locked", path.display()),
-            ),
-            TryLockError::Error(error) => io::Error::new(
-                error.kind(),
-                format!("cannot lock disk image '{}': {error}", path.display()),
-            ),
-        })?;
+        file.try_lock().map_err(|error| lock_error(path, error))?;
         let length = file.metadata()?.len();
         Ok(Self {
             file: Mutex::new(Some(OpenFile { file, length })),
@@ -322,8 +313,41 @@ impl MountOperations for FileDrive {
 
 impl DirectBlockDevice for FileDrive {}
 
+/// Converts a failed lock attempt on the disk image at `path` into an error
+/// that names the image.
+fn lock_error(path: &Path, error: TryLockError) -> io::Error {
+    match error {
+        TryLockError::WouldBlock => io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("disk image '{}' is already locked", path.display()),
+        ),
+        TryLockError::Error(error) => io::Error::new(
+            error.kind(),
+            format!("cannot lock disk image '{}': {error}", path.display()),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lock_errors_name_the_disk_image() {
+        let path = Path::new("disk.img");
+        let error = super::lock_error(path, TryLockError::WouldBlock);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains("disk.img"));
+        let error = super::lock_error(
+            path,
+            TryLockError::Error(io::Error::from(io::ErrorKind::Unsupported)),
+        );
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(
+            error
+                .to_string()
+                .contains("cannot lock disk image 'disk.img'")
+        );
+    }
+
     use super::*;
 
     fn temporary_file(size: u64) -> std::path::PathBuf {
