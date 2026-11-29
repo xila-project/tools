@@ -236,8 +236,10 @@ pub fn stage(profile: &Profile, bundles_directory: &Path) -> Result<Staging> {
         fs::create_dir_all(staging.0.join(directory))?;
     }
     fs::write(
-        staging.0.join(&authentication::SEED_PENDING_PATH[1..]),
-        authentication::SEED_PENDING_CONTENT,
+        staging
+            .0
+            .join(&authentication::seed::SEED_PENDING_PATH[1..]),
+        authentication::seed::SEED_PENDING_CONTENT,
     )?;
     for name in &profile.applications {
         validate_name(name)?;
