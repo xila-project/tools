@@ -8,11 +8,11 @@
 
 ## Context
 
-Packaging, signing, verification, manifest and registry logic belongs to package_manager, and the seed image content (profiles, shortcuts, repositories) belongs to Platforms. Tools sits between them and must not become a second owner of either.
+Packaging, signing, verification, manifest and registry logic belongs to package_manager. The seed image content (profiles, shortcuts, repositories) belongs to Platforms. Tools sits between them and must not become a second owner of either.
 
 ## Decision
 
-`xila package ...` embeds package_manager's `xila-package` command line, exposed as a library (package_manager record 0012); no packaging code is copied into Tools. The image library receives profiles, shortcuts, repositories and other image data as paths or values; Platforms keeps its profiles in `tools/fs_image` and passes them to `xila image build`. When a tool needs a host implementation of a Core contract (a file-backed drive, a memory manager), it writes a small one here or uses Core's. Tools may depend on Core and package_manager only; it must never depend on Platforms or Applications, because Platforms consumes Tools and that would create a cycle. The overall dependency direction of the Xila repositories is recorded in the workspace repository.
+`xila package ...` embeds package_manager's `xila-package` command line, exposed as a library (package_manager record 0012). No packaging code is copied into Tools. The image library receives profiles, shortcuts, repositories and other image data as paths or values. Platforms keeps its profiles in `tools/fs_image` and passes them to `xila image build`. A tool sometimes needs a host implementation of a Core contract, for example a file-backed drive or a memory manager. It writes a small one here or uses Core's. Tools may depend on Core and package_manager only. It must never depend on Platforms or Applications. Platforms consumes Tools. That would create a cycle. The overall dependency direction of the Xila repositories is recorded in the workspace repository.
 
 ## Impact on the design priorities
 
@@ -24,8 +24,8 @@ Packaging, signing, verification, manifest and registry logic belongs to package
 
 ## Alternatives that were rejected
 
-- Copying the packaging command line into Tools: rejected; it would fork the signing and registry logic.
-- Embedding the default profiles and shortcuts in the image library: rejected; the data has an owner (Platforms) and the library stays data-agnostic and reproducible.
+- Copying the packaging command line into Tools: rejected. It would fork the signing and registry logic.
+- Embedding the default profiles and shortcuts in the image library: rejected. The data has an owner (Platforms). The library stays data-agnostic and reproducible.
 
 ## Consequences
 
@@ -33,6 +33,6 @@ New package features land in package_manager and appear in `xila package` at the
 
 ## References
 
-- `AGENTS.md` section "Dependency direction"
-- https://github.com/xila-project/tools/pull/1
-- https://github.com/xila-project/package_manager/pull/59
+- `AGENTS.md` section "Dependency direction".
+- https://github.com/xila-project/tools/pull/1.
+- https://github.com/xila-project/package_manager/pull/59.

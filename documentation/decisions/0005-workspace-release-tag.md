@@ -12,7 +12,7 @@ Tools was first released with its own release-plz workflow and its own tag (`xil
 
 ## Decision
 
-Tools shares the Xila operating-system version with Core and Platforms. The standalone release-plz workflow and tag are retired; the workspace release tags the pinned Tools commit as `vX.Y.Z`. Before 1.0, a breaking change bumps the minor version and a compatible change bumps the patch; version bumps go through review. The `xila-tools` Cargo package is intended for crates.io once its dependency chain supports publishing; until then installation is `cargo install --locked --git https://github.com/xila-project/tools xila-tools`. Git dependencies stay on `main` and builds use `--locked` (record 0004). The release policy itself is recorded in the core repository (issue #276) and the workspace.
+Tools shares the Xila operating-system version with Core and Platforms. The standalone release-plz workflow and tag are retired. The workspace release tags the pinned Tools commit as `vX.Y.Z`. Before 1.0, a breaking change bumps the minor version and a compatible change bumps the patch. Version bumps go through review. The `xila-tools` Cargo package is intended for crates.io once its dependency chain supports publishing. Until then installation is `cargo install --locked --git https://github.com/xila-project/tools xila-tools`. Git dependencies stay on `main` and builds use `--locked` (record 0004). The release policy itself is recorded in the core repository (issue #276) and the workspace.
 
 ## Impact on the design priorities
 
@@ -24,7 +24,7 @@ Tools shares the Xila operating-system version with Core and Platforms. The stan
 
 ## Alternatives that were rejected
 
-- A standalone Tools release with its own tag: rejected; it decouples the tool version from the firmware it serves.
+- A standalone Tools release with its own tag: rejected. It decouples the tool version from the firmware it serves.
 - Publishing to crates.io now: rejected until the dependency chain (Core's LittleFS bindings) supports publishing.
 
 ## Consequences
@@ -33,6 +33,6 @@ The workspace pins the Tools commit that each `vX.Y.Z` release ships.
 
 ## References
 
-- `AGENTS.md` section "Releases"
-- https://github.com/xila-project/tools/pull/4
-- https://github.com/xila-project/core/issues/276
+- `AGENTS.md` section "Releases".
+- https://github.com/xila-project/tools/pull/4.
+- https://github.com/xila-project/core/issues/276.
