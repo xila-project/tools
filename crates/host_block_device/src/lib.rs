@@ -6,6 +6,12 @@
 //! [`Kind::ResourceBusy`], and [`FileDrive::close`] does nothing. After
 //! unmount, every access fails with [`Kind::DeviceUnavailable`]. The drive
 //! holds an exclusive file lock until it closes or is dropped.
+//!
+//! The lock is advisory: it only stops other processes that also lock the
+//! file. Some file systems do not support it. On some network file systems
+//! the lock has no effect, so a second process is not stopped. When the
+//! operating system reports a lock error, the open fails with the image path
+//! in the message.
 
 use file_system::{
     ControlCommand, ControlCommandIdentifier, DirectBaseOperations, DirectBlockDevice,
