@@ -9,5 +9,5 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0003 | Build reproducible MBR disk images on 512-byte blocks | Accepted | 2026-11-21 |
 | 0004 | Pin cross-repository dependencies by branch and lockfile | Accepted | 2026-11-22 |
 | 0005 | Release through the workspace version tag | Accepted | 2026-11-22 |
-| 0006 | Build raw LittleFS images with a chosen block size for flash partitions | Accepted | 2026-11-23 |
+| 0006 | Build raw LittleFS images with a chosen block size for flash partitions | Accepted | 2026-11-22 |
 | 0007 | Expose the host block device driver as a library crate | Accepted | 2026-11-28 |

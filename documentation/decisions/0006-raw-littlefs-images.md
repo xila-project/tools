@@ -1,7 +1,7 @@
 # 0006. Build raw LittleFS images with a chosen block size for flash partitions
 
 - Status: Accepted
-- Date: 2026-11-23
+- Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/tools/issues/7, https://github.com/xila-project/tools/pull/8, https://github.com/xila-project/tools/blob/main/README.md)
 - Crates: image, host_block_device
 - Review trigger: a board mounts its partition with different LittleFS options
