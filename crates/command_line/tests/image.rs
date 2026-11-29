@@ -116,11 +116,14 @@ fn write_bundle(root: &Path, application: &str) {
         format!("guest fixture for {application}"),
     )
     .unwrap();
-    fs::write(
-        bundle.join("shortcut.json"),
-        format!("shortcut for {application}"),
-    )
-    .unwrap();
+    fs::create_dir(bundle.join("shortcuts")).unwrap();
+    for name in ["main", "alternate"] {
+        fs::write(
+            bundle.join(format!("shortcuts/{name}.json")),
+            format!("{name} shortcut for {application}"),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -195,7 +198,8 @@ fn browser_and_native_profiles_contain_their_declared_applications() {
         for application in ["digits", "synth", "text_editor"] {
             for content in [
                 format!("guest fixture for {application}"),
-                format!("shortcut for {application}"),
+                format!("main shortcut for {application}"),
+                format!("alternate shortcut for {application}"),
                 format!("manifest for {application}"),
             ] {
                 assert!(contains(content.as_bytes()), "{profile}: {content}");

@@ -27,7 +27,7 @@ fn package_bundles_are_built_signed_verified_and_archived() {
             "bundle".into(),
             "init".into(),
             path("source"),
-            "community.example".into(),
+            "example.community.application".into(),
             "1.0.0".into(),
             "wasm32-wasip1".into(),
             "--xila-version".into(),
@@ -81,7 +81,9 @@ fn package_bundles_are_built_signed_verified_and_archived() {
     let runtime_manifest =
         fs::read_to_string(directory.join("Example.app/.xila/manifest.json")).unwrap();
     assert!(runtime_manifest.contains("\"xila_version\":\"0.1\""));
-    assert!(!runtime_manifest.contains("minimum_xila_abi"));
+    assert!(runtime_manifest.contains("\"format_version\":3"));
+    assert!(runtime_manifest.contains("\"path\":\"shortcuts/main.json\""));
+    assert!(!runtime_manifest.contains("\"application\":"));
     let output = xila(&[
         "package",
         "verify",
@@ -114,4 +116,5 @@ fn version_and_help_succeed() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("xila "));
     assert!(xila(&["package", "--help"]).status.success());
+    assert!(xila(&["package", "build", "--help"]).status.success());
 }

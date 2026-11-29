@@ -85,11 +85,13 @@ macOS.
 
 `xila package` is the `xila-package` command line of
 [`package_manager`](https://github.com/xila-project/package_manager), embedded
-from its library: the same subcommands (`manifest`, `bundle`, `key`,
-`registry`, `verify`, `pack`) and the same code.
+from its library. Run `xila package build .` from a Cargo, Make or CMake
+project with package metadata. Add each launcher descriptor under
+`shortcuts/` and list its path in the build metadata. The builder includes
+each descriptor in the signed file inventory.
 
 ```sh
-xila package bundle init ./weather community.weather 1.0.0 wasm32-wasip1 --xila-version 0.1 \
+xila package bundle init ./weather example.community.weather 1.0.0 wasm32-wasip1 --xila-version 0.1 \
   --entrypoint executables/weather.wasm --display-name Weather
 xila package bundle build ./weather ./Weather.app
 xila package bundle archive ./Weather.app ./Weather.xpk

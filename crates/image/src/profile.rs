@@ -359,6 +359,10 @@ mod tests {
         let bundle = root.join("bundles/xila.pixel-painter");
         fs::create_dir_all(bundle.join(".xila")).unwrap();
         fs::write(bundle.join(".xila/manifest.json"), b"manifest").unwrap();
+        fs::create_dir(bundle.join("shortcuts")).unwrap();
+        for name in ["main", "alternate"] {
+            fs::write(bundle.join(format!("shortcuts/{name}.json")), name).unwrap();
+        }
         let profile = Profile {
             name: "test".into(),
             applications: vec!["pixel_painter".into()],
@@ -381,6 +385,10 @@ mod tests {
                 .unwrap(),
             b"manifest"
         );
+        for name in ["main", "alternate"] {
+            let relative = format!("applications/bundles/xila.pixel-painter/shortcuts/{name}.json");
+            assert_eq!(fs::read(path.join(relative)).unwrap(), name.as_bytes());
+        }
         assert_eq!(
             fs::read(path.join(SHORTCUTS_DIRECTORY).join("terminal.json")).unwrap(),
             b"shortcut"
