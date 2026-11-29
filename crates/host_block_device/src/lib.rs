@@ -4,10 +4,8 @@
 //! or shrink while the drive is open. If a thread panics while holding the
 //! file mutex, the mutex stays poisoned, every call returns
 //! [`Kind::ResourceBusy`], and [`FileDrive::close`] does nothing. After
-//! unmount, every access fails with [`Kind::DeviceUnavailable`]. The mutex
-//! only serializes the threads of this process: it does not protect the file
-//! against a second process (see
-//! <https://github.com/xila-project/platforms/issues/268>).
+//! unmount, every access fails with [`Kind::DeviceUnavailable`]. The drive
+//! holds an exclusive file lock until it closes or is dropped.
 
 use file_system::{
     ControlCommand, ControlCommandIdentifier, DirectBaseOperations, DirectBlockDevice,
@@ -17,7 +15,7 @@ use file_system::{
 use io_error::Kind;
 use shared::AnyByLayout;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -83,9 +81,20 @@ impl FileDrive {
     /// Open an existing file for reading and writing, with 512-byte blocks.
     ///
     /// The file length need not be a multiple of the block size: the drive
-    /// reports whole blocks only.
+    /// reports whole blocks only. If the file is locked, this fails with
+    /// [`io::ErrorKind::WouldBlock`].
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("disk image '{}' is already locked", path.display()),
+            ),
+            TryLockError::Error(error) => io::Error::new(
+                error.kind(),
+                format!("cannot lock disk image '{}': {error}", path.display()),
+            ),
+        })?;
         let length = file.metadata()?.len();
         Ok(Self {
             file: Mutex::new(Some(OpenFile { file, length })),
@@ -404,7 +413,6 @@ mod tests {
     #[test]
     fn write_pattern_matches_repeated_writes() {
         let path = temporary_file(32 * 512);
-        let drive = FileDrive::open(&path).unwrap();
         // One byte, a block, a pattern that does not divide the buffer, and a
         // pattern larger than the buffer.
         let cases: [(Vec<u8>, usize, u64); 4] = [
@@ -415,6 +423,7 @@ mod tests {
         ];
         for (pattern, count, position) in cases {
             std::fs::write(&path, vec![0x11; 32 * 512]).unwrap();
+            let drive = FileDrive::open(&path).unwrap();
             assert_eq!(
                 drive.write_pattern_sync(&pattern, count, position).unwrap(),
                 pattern.len() * count
@@ -422,8 +431,10 @@ mod tests {
             let mut expected = vec![0x11; 32 * 512];
             let start = position as usize;
             expected[start..start + pattern.len() * count].copy_from_slice(&pattern.repeat(count));
+            drop(drive);
             assert_eq!(std::fs::read(&path).unwrap(), expected);
         }
+        let drive = FileDrive::open(&path).unwrap();
         assert_eq!(drive.write_pattern_sync(&[], 10, 0).unwrap(), 0);
         assert_eq!(drive.write_pattern_sync(&[1], 0, 0).unwrap(), 0);
         drive.unmount().unwrap();
@@ -502,6 +513,21 @@ mod tests {
         let mut expected = vec![0; 4 * 4096];
         expected[4096..3 * 4096].fill(FileDrive::ERASED_FLASH_VALUE);
         assert_eq!(std::fs::read(&path).unwrap(), expected);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_second_open_until_the_drive_releases_the_image() {
+        let path = temporary_file(512);
+        let drive = FileDrive::open(&path).unwrap();
+        let error = FileDrive::open(&path).err().expect("second open must fail");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains(&path.display().to_string()));
+
+        drop(drive);
+        let drive = FileDrive::open(&path).unwrap();
+        drive.close();
+        drop(FileDrive::open(&path).unwrap());
         std::fs::remove_file(path).unwrap();
     }
 
