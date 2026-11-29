@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/tools/blob/main/AGENTS.md, https://github.com/xila-project/tools/blob/main/Cargo.toml)
+- Crates: all
+- Review trigger: a repository switches to tag-based dependencies
 
 ## Context
 

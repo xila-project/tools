@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-21
 - Source: Recorded (https://github.com/xila-project/tools/pull/1, https://github.com/xila-project/tools/blob/main/AGENTS.md)
+- Crates: all
+- Review trigger: a tool cannot live in a library, or the xila package name is freed
 
 ## Context
 

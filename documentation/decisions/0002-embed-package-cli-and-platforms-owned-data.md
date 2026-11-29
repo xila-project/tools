@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-21
 - Source: Recorded (https://github.com/xila-project/tools/pull/1, https://github.com/xila-project/package_manager/pull/59, https://github.com/xila-project/tools/blob/main/AGENTS.md)
+- Crates: command_line, image
+- Review trigger: package_manager stops exposing the command line as a library
 
 ## Context
 

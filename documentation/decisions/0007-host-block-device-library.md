@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-28
 - Source: Recorded (https://github.com/xila-project/tools/pull/15, https://github.com/xila-project/tools/blob/main/AGENTS.md, https://github.com/xila-project/tools/blob/main/crates/host_block_device)
+- Crates: host_block_device, image
+- Review trigger: Core changes the block device contract, or a second consumer appears
 
 ## Context
 

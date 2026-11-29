@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/tools/pull/4, https://github.com/xila-project/tools/blob/main/AGENTS.md)
+- Crates: all
+- Review trigger: Xila 1.0 changes the versioning policy, or crates.io publication happens
 
 ## Context
 

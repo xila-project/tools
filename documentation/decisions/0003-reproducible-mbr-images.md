@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-21
 - Source: Recorded (https://github.com/xila-project/tools/pull/1, https://github.com/xila-project/tools/blob/main/README.md, https://github.com/xila-project/tools/blob/main/crates/image)
+- Crates: image, host_block_device
+- Review trigger: the firmware mounts images differently, or a seed hash mismatches
 
 ## Context
 

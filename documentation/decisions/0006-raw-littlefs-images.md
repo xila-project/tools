@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-23
 - Source: Recorded (https://github.com/xila-project/tools/issues/7, https://github.com/xila-project/tools/pull/8, https://github.com/xila-project/tools/blob/main/README.md)
+- Crates: image, host_block_device
+- Review trigger: a board mounts its partition with different LittleFS options
 
 ## Context
 
