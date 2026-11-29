@@ -8,6 +8,8 @@
 
 ## Context
 
+The MBR layout with the Xila signature originates in the earlier monorepository (core pull request #81, 2025-07-01, commit 1ef218fc); this crate owns the host-side image writer that produces it.
+
 The native and browser development environments boot from a disk image. The image must be reproducible (the same inputs give the same bytes), must match what the firmware mounts, and must never silently replace an existing file, because a wrong path could destroy a developer's disk.
 
 ## Decision
@@ -36,3 +38,4 @@ Platforms compares its seed images by SHA-256 in CI. Raw flash-partition images 
 - `crates/image`
 - README section "File system images"
 - https://github.com/xila-project/tools/pull/1
+- https://github.com/xila-project/core/pull/81
