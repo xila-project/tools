@@ -47,7 +47,7 @@ uses the firmware's LittleFS options (cache 256, block cycles 500).
 xila image build empty.img
 # Import a directory; host ownership and timestamps are deliberately ignored.
 xila image build populated.img 16777216 --root ./root
-# Seed a profile from verified application bundle directories (xila.clock/, ...).
+# Seed a profile from verified application bundle directories (dev.xila.clock/, ...).
 xila image build native.img 16777216 \
   --profile profiles/native.txt \
   --bundles-directory bundles \
@@ -63,7 +63,7 @@ A profile is data, kept by its owner (Platforms keeps its profiles in
 
 | Option | Content |
 | --- | --- |
-| `--profile <FILE>` | Guest applications, one per line; `pixel_painter` is seeded from the bundle `xila.pixel-painter` into `/applications/bundles/`. The file stem names the profile. |
+| `--profile <FILE>` | Guest applications, one per line; `pixel_painter` is seeded from the bundle `dev.xila.pixel-painter` into `/applications/bundles/`. The file stem names the profile. |
 | `--bundles-directory <DIRECTORY>` | Verified bundle directories named by package identifier, each with `.xila/manifest.json`. |
 | `--shortcuts <FILE>` | Native applications whose shortcuts are seeded, one per line. |
 | `--shortcuts-directory <DIRECTORY>` | `<name>.json` for each listed shortcut, written to `/configuration/shared/applications/shortcuts/`. |
@@ -85,11 +85,13 @@ macOS.
 
 `xila package` is the `xila-package` command line of
 [`package_manager`](https://github.com/xila-project/package_manager), embedded
-from its library: the same subcommands (`manifest`, `bundle`, `key`,
-`registry`, `verify`, `pack`) and the same code.
+from its library. Run `xila package build .` from a Cargo, Make or CMake
+project with package metadata. Add each launcher descriptor under
+`shortcuts/` and list its path in the build metadata. The builder includes
+each descriptor in the signed file inventory.
 
 ```sh
-xila package bundle init ./weather community.weather 1.0.0 wasm32-wasip1 --xila-version 0.1 \
+xila package bundle init ./weather example.community.weather 1.0.0 wasm32-wasip1 --xila-version 0.1 \
   --entrypoint executables/weather.wasm --display-name Weather
 xila package bundle build ./weather ./Weather.app
 xila package bundle archive ./Weather.app ./Weather.xpk

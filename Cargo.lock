@@ -501,6 +501,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1340,6 +1346,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom",
+ "once_cell",
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "thread_local"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1795,14 +1814,16 @@ dependencies = [
 
 [[package]]
 name = "xila-package-builder"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "ed25519-dalek",
  "getargs",
  "getargs-derive",
  "getrandom",
+ "miniserde",
  "sha2",
+ "tempfile",
  "xila-package-bundle",
  "xila-package-manager",
  "xila-package-manifest",
@@ -1813,8 +1834,8 @@ dependencies = [
 
 [[package]]
 name = "xila-package-bundle"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "xila-package-manifest",
  "xila-package-verification",
@@ -1822,8 +1843,8 @@ dependencies = [
 
 [[package]]
 name = "xila-package-manager"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "xila-package-manifest",
  "xila-package-verification",
@@ -1831,16 +1852,16 @@ dependencies = [
 
 [[package]]
 name = "xila-package-manifest"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "miniserde",
 ]
 
 [[package]]
 name = "xila-package-reader"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "tar-no-std",
  "xila-package-bundle",
@@ -1851,7 +1872,7 @@ dependencies = [
 [[package]]
 name = "xila-package-verification"
 version = "0.1.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -1860,13 +1881,12 @@ dependencies = [
 
 [[package]]
 name = "xila-package-writer"
-version = "0.4.0"
-source = "git+https://github.com/xila-project/package_manager?branch=main#93ed41ec98c6102b0c8a091ba7df55042d83b78b"
+version = "0.5.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#b4432c7c78364248b960c59375de4f5e2b212152"
 dependencies = [
  "tar",
  "xila-package-bundle",
  "xila-package-manifest",
- "xila-package-verification",
 ]
 
 [[package]]
