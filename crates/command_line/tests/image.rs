@@ -103,7 +103,7 @@ impl Drop for Fixture {
 }
 
 fn write_bundle(root: &Path, application: &str) {
-    let bundle = root.join(format!("xila.{}", application.replace('_', "-")));
+    let bundle = root.join(format!("dev.xila.{}", application.replace('_', "-")));
     fs::create_dir_all(bundle.join(".xila")).unwrap();
     fs::create_dir_all(bundle.join("executables")).unwrap();
     fs::write(
@@ -222,7 +222,9 @@ fn missing_bundle_is_an_error_without_output() {
     }
     let output = fixture.build_profile("missing.img", "browser", &bundles);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("missing bundle xila.text-editor"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("missing bundle dev.xila.text-editor")
+    );
     assert!(!fixture.0.join("missing.img").exists());
 }
 
@@ -307,7 +309,7 @@ fn both_profiles_require_the_digits_bundle() {
             !output.status.success(),
             "{profile} silently omitted Digits"
         );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("missing bundle xila.digits"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("missing bundle dev.xila.digits"));
         assert!(!fixture.0.join(image).exists());
     }
 }
