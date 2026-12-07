@@ -10,7 +10,7 @@ permissions:
 jobs:
   inventory:
     name: "Security / Nanobom inventory"
-    uses: xila-project/workspace/.github/workflows/nanobom.yml@b216689233e8eaac92653bedaff417d82797d15e
+    uses: xila-project/workspace/.github/workflows/nanobom.yml@3b8f009688cb47f14a85048f8174f4cc225a47c5
     with:
       project: tools
     secrets:
