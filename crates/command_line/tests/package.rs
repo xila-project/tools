@@ -81,7 +81,7 @@ fn package_bundles_are_built_signed_verified_and_archived() {
     let runtime_manifest =
         fs::read_to_string(directory.join("Example.app/.xila/manifest.json")).unwrap();
     assert!(runtime_manifest.contains("\"xila_version\":\"0.1\""));
-    assert!(runtime_manifest.contains("\"format_version\":3"));
+    assert!(runtime_manifest.contains("\"format_version\":4"));
     assert!(runtime_manifest.contains("\"path\":\"shortcuts/main.json\""));
     assert!(!runtime_manifest.contains("\"application\":"));
     let output = xila(&[
