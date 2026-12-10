@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Build and verify Xila file system images: LittleFS on a Xila MBR partition or on a raw flash partition"
 
+[lints]
+workspace = true
+
 [dependencies]
 authentication = { workspace = true }
 file_system = { workspace = true }
