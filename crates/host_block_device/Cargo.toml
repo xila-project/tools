@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Xila block device backed by a host file"
 
+[lints]
+workspace = true
+
 [dependencies]
 file_system = { workspace = true }
 io_error = { workspace = true }

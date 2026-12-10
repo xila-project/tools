@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Read and symbolize Xila crash reports"
 
+[lints]
+workspace = true
+
 [dependencies]
 xila_crash = { package = "xila-crash", git = "https://github.com/xila-project/core", branch = "main" }
 addr2line = { version = "0.25", default-features = false, features = ["std"] }

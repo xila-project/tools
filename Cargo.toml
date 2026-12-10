@@ -9,6 +9,11 @@ rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/xila-project/tools"
 
+# Fail every build on a dependency that no target uses (xila-project/workspace#60).
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+
 [workspace.dependencies]
 # - Tools crates
 host_block_device = { package = "xila-tools-host-block-device", path = "crates/host_block_device" }

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "The xila command line: Xila developer tools for file system images and packages"
 
+[lints]
+workspace = true
+
 [dependencies]
 crash = { package = "xila-tools-crash", path = "../crash" }
 serde_json = "1.0"
