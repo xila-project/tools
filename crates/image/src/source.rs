@@ -3,7 +3,9 @@
 use std::{fs::File, io, path::Path};
 
 pub enum Entry {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Directory(Directory),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     File(File),
 }
 

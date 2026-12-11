@@ -106,7 +106,9 @@ fn visit(
         let path = format!("{parent}/{name}");
         let entry = root.open_child(&name)?;
         let kind = match &entry {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Entry::Directory(_) => Kind::Directory,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Entry::File(_) => Kind::File,
         };
         if verify {
@@ -116,16 +118,20 @@ fn visit(
             // commits (xila-project/core#878).
             let entry_attributes = attributes(&path, kind);
             match &entry {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Entry::Directory(_) => {
                     file_system.create_directory(path.as_str().as_ref(), &entry_attributes)?
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Entry::File(_) => {
                     file_system.create_file(path.as_str().as_ref(), &entry_attributes)?
                 }
             }
         }
         match entry {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Entry::Directory(directory) => visit(file_system, &directory, &path, verify)?,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Entry::File(file) => copy_or_verify(file_system, file, &path, verify)?,
         }
     }
