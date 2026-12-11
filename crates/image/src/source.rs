@@ -2,10 +2,15 @@
 //! import outside its opened root, or turn an opened entry into a FIFO.
 use std::{fs::File, io, path::Path};
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "only the descriptor-relative implementation constructs entries"
+    )
+)]
 pub enum Entry {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Directory(Directory),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     File(File),
 }
 
