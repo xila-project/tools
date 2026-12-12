@@ -11,6 +11,8 @@ use console_protocol::{
     debugging::{Request, Response},
 };
 
+const START_COMMAND: &str = "transfer serve";
+
 /// Metadata for a device file system entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStatistics {
@@ -33,14 +35,21 @@ pub struct Session<Transport> {
 
 impl<Transport: Read + Write> Session<Transport> {
     /// Start the responder on an already authenticated shell.
+    ///
+    /// A complete text line from the shell before the greeting reports an
+    /// error. Empty lines and echoes of the start command are ignored.
     pub fn start_on_console(mut transport: Transport) -> io::Result<Self> {
-        transport.write_all(b"transfer serve\n")?;
+        writeln!(transport, "{START_COMMAND}")?;
         transport.flush()?;
-        Self::accept(transport)
+        Self::accept_greeting(transport, Some(START_COMMAND))
     }
 
     /// Wait for the greeting on an already started transport.
     pub fn accept(transport: Transport) -> io::Result<Self> {
+        Self::accept_greeting(transport, None)
+    }
+
+    fn accept_greeting(transport: Transport, command: Option<&str>) -> io::Result<Self> {
         let mut session = Self {
             transport: BufReader::new(transport),
             decoder: LineDecoder::new(),
@@ -50,7 +59,7 @@ impl<Transport: Read + Write> Session<Transport> {
             maximum_data: 0,
         };
         (session.services, session.privileged, session.maximum_data) =
-            session.receive(|message| match message {
+            session.receive(command, |message| match message {
                 Message::Welcome {
                     version: VERSION,
                     privileged,
@@ -88,7 +97,7 @@ impl<Transport: Read + Write> Session<Transport> {
             ));
         }
         self.send(Message::Statistics { path })?;
-        self.receive(|message| match message {
+        self.receive(None, |message| match message {
             Message::FileStatistics { kind, size } => Ok(Some(FileStatistics { kind, size })),
             _ => Err(invalid_data("Expected file statistics.")),
         })
@@ -105,12 +114,12 @@ impl<Transport: Read + Write> Session<Transport> {
             ));
         }
         self.send(Message::DebugRequest(Request::Screenshot))?;
-        let screenshot = self.receive(|message| match message {
+        let screenshot = self.receive(None, |message| match message {
             Message::DebugResponse(Response::Screenshot(screenshot)) => Ok(Some(screenshot)),
             _ => Err(invalid_data("Expected screenshot dimensions and format.")),
         })?;
         let mut remaining = screenshot.byte_count().map_err(invalid_data)?;
-        self.receive(|message| match message {
+        self.receive(None, |message| match message {
             Message::DebugResponse(Response::Data(data)) if data.len() as u32 <= remaining => {
                 output.write_all(data)?;
                 remaining -= data.len() as u32;
@@ -126,7 +135,7 @@ impl<Transport: Read + Write> Session<Transport> {
     /// End the session and release the stream.
     pub fn finish(mut self) -> io::Result<()> {
         self.send(Message::End)?;
-        self.receive(|message| match message {
+        self.receive(None, |message| match message {
             Message::Done => Ok(Some(())),
             _ => Err(invalid_data("Expected the end of the session.")),
         })
@@ -142,6 +151,7 @@ impl<Transport: Read + Write> Session<Transport> {
 
     fn receive<ResultValue>(
         &mut self,
+        command: Option<&str>,
         mut receive: impl FnMut(Message<'_>) -> io::Result<Option<ResultValue>>,
     ) -> io::Result<ResultValue> {
         let mut byte = [0];
@@ -160,6 +170,15 @@ impl<Transport: Read + Write> Session<Transport> {
                 }) if !message.is_request() => {
                     if let Some(result) = receive(message)? {
                         return Ok(result);
+                    }
+                }
+                Some(Event::Line { text, frame: None }) if byte[0] == b'\n' => {
+                    if let Some(command) = command {
+                        let text = String::from_utf8_lossy(text);
+                        let text = text.trim();
+                        if !text.is_empty() && !text.ends_with(command) {
+                            return Err(io::Error::other(text.to_owned()));
+                        }
                     }
                 }
                 _ => {}
@@ -206,7 +225,7 @@ mod tests {
     }
 
     fn input(messages: &[Message<'_>]) -> Cursor<Vec<u8>> {
-        let mut input = b"console log on the same line ".to_vec();
+        let mut input = b"xila$ transfer serve\r\n\r\nconsole log on the same line ".to_vec();
         append_frame(
             &mut input,
             Message::Welcome {
@@ -267,6 +286,24 @@ mod tests {
         append_frame(&mut expected, Message::DebugRequest(Request::Screenshot));
         append_frame(&mut expected, Message::End);
         assert_eq!(*output.borrow(), expected);
+    }
+
+    #[test]
+    fn start_on_console_returns_the_shell_error_before_a_later_frame() {
+        for error in [
+            "transfer: Device transfer is disabled. Run sudo transfer enable to allow it.",
+            "Permission denied",
+        ] {
+            let output = RefCell::new(Vec::new());
+            let mut transcript = format!("xila$ transfer serve\r\n{error}\r\n").into_bytes();
+            transcript.extend(input(&[]).into_inner());
+            let result = Session::start_on_console(Transcript {
+                input: Cursor::new(transcript),
+                output: &output,
+            });
+            assert_eq!(result.err().unwrap().to_string(), error);
+            assert_eq!(*output.borrow(), b"transfer serve\n");
+        }
     }
 
     #[test]
