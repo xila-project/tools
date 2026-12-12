@@ -176,7 +176,11 @@ impl<Transport: Read + Write> Session<Transport> {
                     if let Some(command) = command {
                         let text = String::from_utf8_lossy(text);
                         let text = text.trim();
-                        if !text.is_empty() && !text.ends_with(command) {
+                        let is_echo = text.strip_suffix(command).is_some_and(|prefix| {
+                            let prefix = prefix.strip_suffix("\x1b7").unwrap_or(prefix);
+                            prefix.is_empty() || prefix.ends_with("$ ")
+                        });
+                        if !text.is_empty() && !is_echo {
                             return Err(io::Error::other(text.to_owned()));
                         }
                     }
@@ -225,7 +229,8 @@ mod tests {
     }
 
     fn input(messages: &[Message<'_>]) -> Cursor<Vec<u8>> {
-        let mut input = b"xila$ transfer serve\r\n\r\nconsole log on the same line ".to_vec();
+        let mut input =
+            b"root@xila:/$ \x1b7transfer serve\r\n\r\nconsole log on the same line ".to_vec();
         append_frame(
             &mut input,
             Message::Welcome {
@@ -299,12 +304,16 @@ mod tests {
 
     #[test]
     fn start_on_console_returns_the_shell_error_before_a_later_frame() {
-        for error in [
-            "transfer: Device transfer is disabled. Run sudo transfer enable to allow it.",
-            "Permission denied",
+        for (echo, error) in [
+            (
+                "root@xila:/$ \x1b7transfer serve",
+                "transfer: Device transfer is disabled. Run sudo transfer enable to allow it.",
+            ),
+            ("root@xila:/$ transfer serve", "Permission denied"),
+            ("transfer serve", "Permission denied: transfer serve"),
         ] {
             let output = RefCell::new(Vec::new());
-            let mut transcript = format!("xila$ transfer serve\r\n{error}\r\n").into_bytes();
+            let mut transcript = format!("{echo}\r\n{error}\r\n").into_bytes();
             transcript.extend(input(&[]).into_inner());
             let result = Session::start_on_console(Transcript {
                 input: Cursor::new(transcript),
