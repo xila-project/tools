@@ -1,0 +1,17 @@
+[package]
+name = "xila-tools-console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Host sessions for the Xila console protocol"
+
+[lints]
+workspace = true
+
+[dependencies]
+console_protocol.workspace = true
+
+[lib]
+name = "xila_tools_console"
