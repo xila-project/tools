@@ -270,6 +270,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
+            session.services(),
+            Services {
+                file_transfer: true,
+                debugging: true,
+            }
+        );
+        assert!(session.privileged());
+        assert_eq!(session.maximum_data(), MAXIMUM_DATA as u16);
+        assert_eq!(
             session.statistics("/image").unwrap(),
             FileStatistics {
                 kind: EntryKind::File,
@@ -304,6 +313,121 @@ mod tests {
             assert_eq!(result.err().unwrap().to_string(), error);
             assert_eq!(*output.borrow(), b"transfer serve\n");
         }
+    }
+
+    #[test]
+    fn accept_rejects_incompatible_greetings() {
+        for message in [
+            Message::Done,
+            Message::Welcome {
+                version: VERSION - 1,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            },
+            Message::Welcome {
+                version: VERSION,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16 + 1,
+                services: Services::default(),
+            },
+        ] {
+            let output = RefCell::new(Vec::new());
+            let mut bytes = Vec::new();
+            append_frame(&mut bytes, message);
+            let result = Session::accept(Transcript {
+                input: Cursor::new(bytes),
+                output: &output,
+            });
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn a_session_sends_no_requests_for_unavailable_services() {
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        append_frame(
+            &mut bytes,
+            Message::Welcome {
+                version: VERSION,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            },
+        );
+        let mut session = Session::accept(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .unwrap();
+
+        assert_eq!(
+            session.statistics("/image").unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            session.screenshot(&mut io::sink()).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(output.borrow().is_empty());
+    }
+
+    fn accept_responses<'a>(
+        output: &'a RefCell<Vec<u8>>,
+        messages: &[Message<'_>],
+    ) -> Session<Transcript<'a>> {
+        Session::accept(Transcript {
+            input: input(messages),
+            output,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_session_rejects_unexpected_responses() {
+        let output = RefCell::new(Vec::new());
+        let mut session = accept_responses(&output, &[Message::Done]);
+        assert_eq!(
+            session.statistics("/image").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut session = accept_responses(&output, &[Message::Done]);
+        assert_eq!(
+            session.screenshot(&mut io::sink()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let session = accept_responses(&output, &[Message::Exited { status: 0 }]);
+        assert_eq!(
+            session.finish().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn a_session_reports_request_errors() {
+        let output = RefCell::new(Vec::new());
+        let mut session = accept_responses(&output, &[]);
+        let path = "/".repeat(console_protocol::MAXIMUM_PATH + 1);
+        assert_eq!(
+            session.statistics(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(output.borrow().is_empty());
+
+        let mut session = accept_responses(
+            &output,
+            &[Message::Failure {
+                code: console_protocol::FailureCode::PermissionDenied,
+                text: "Cannot read this path.",
+            }],
+        );
+        assert_eq!(
+            session.statistics("/image").unwrap_err().to_string(),
+            "PermissionDenied: Cannot read this path."
+        );
     }
 
     #[test]
