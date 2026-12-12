@@ -14,7 +14,7 @@ workspace = true
 xila_crash = { package = "xila-crash", git = "https://github.com/xila-project/core", branch = "main" }
 addr2line = { version = "0.25", default-features = false, features = ["std"] }
 base64 = "0.22"
-gimli = { version = "0.32", default-features = false, features = [
+gimli = { version = "0.34", default-features = false, features = [
   "read",
   "std",
 ] }
