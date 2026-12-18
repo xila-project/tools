@@ -25,6 +25,7 @@ cargo install --locked --git https://github.com/xila-project/tools xila-tools
 xila --help
 xila image build --help
 xila package --help
+xila firmware --help
 ```
 
 ### File system images
@@ -95,6 +96,28 @@ xila package bundle init ./weather example.community.weather 1.0.0 wasm32-wasip1
   --entrypoint executables/weather.wasm --display-name Weather
 xila package bundle build ./weather ./Weather.app
 xila package bundle archive ./Weather.app ./Weather.xpk
+```
+
+### Firmware updates
+
+`xila firmware` embeds the offline firmware commands of
+[`package_manager`](https://github.com/xila-project/package_manager) behind the
+default `firmware-update` Cargo feature. It creates, signs, verifies and
+inspects `.xfu` firmware update files without network access so the firmware
+signing key stays offline. `--partition-table` takes the binary partition
+table of the board that `nanoflash layout write` creates: the update file holds
+its SHA-256, and a device refuses an update for another layout.
+
+```sh
+xila firmware create application.bin unsigned.xfu \
+  --board wt32-sc01-plus --partition-table partition-table.bin \
+  --xila-version 0.1.3 --security-version 1
+xila firmware sign unsigned.xfu signed.xfu --signing-key firmware.seed
+xila firmware inspect signed.xfu
+xila firmware verify signed.xfu \
+  --root root.json --root-public-key root.pub --minimum-root-version 1 \
+  --board wt32-sc01-plus --partition-table partition-table.bin --minimum-security-version 1 \
+  --slot-size 6291456 --output verified.bin
 ```
 
 ### Crash reports
