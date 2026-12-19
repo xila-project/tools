@@ -280,6 +280,8 @@ impl<Transport: Read + Write> Session<Transport> {
         mut receive: impl FnMut(Message<'_>) -> io::Result<Option<ResultValue>>,
     ) -> io::Result<ResultValue> {
         let mut byte = [0];
+        // The part of the command echo that did not arrive yet.
+        let mut echo = command.unwrap_or_default();
         #[cfg(feature = "file_transfer")]
         let mut last_response = Instant::now();
         loop {
@@ -362,11 +364,17 @@ impl<Transport: Read + Write> Session<Transport> {
                         // The prompt can carry the cursor save sequence.
                         let text = String::from_utf8_lossy(text).replace("\x1b7", "");
                         let text = text.trim();
-                        let is_echo = text
-                            .strip_suffix(command)
-                            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("$ "));
-                        if !text.is_empty() && !text.ends_with('$') && !is_echo {
-                            return Err(io::Error::other(text.to_owned()));
+                        if !text.is_empty() && !text.ends_with('$') {
+                            // The shell breaks a long echo into console rows.
+                            // The first row also holds the prompt.
+                            let part = match text.rsplit_once("$ ") {
+                                Some((_, part)) if echo == command => part,
+                                _ => text,
+                            };
+                            let Some(rest) = echo.strip_prefix(part) else {
+                                return Err(io::Error::other(text.to_owned()));
+                            };
+                            echo = rest.trim_start();
                         }
                     }
                     if let Some(output) = text_output.as_deref_mut() {
@@ -549,6 +557,25 @@ mod tests {
         });
         assert!(result.is_ok());
         assert_eq!(*output.borrow(), b"\rtransfer serve\n");
+    }
+
+    #[test]
+    fn start_on_console_accepts_an_echo_on_two_rows() {
+        let input = input(&[]).into_inner();
+        let frame = input
+            .windows(3)
+            .position(|window| window == b"~XC")
+            .unwrap();
+        for echo in ["transfe\r\r\nr serve", "transfer \r\r\nserve"] {
+            let output = RefCell::new(Vec::new());
+            let mut bytes = format!("root@xila:/a$ \x1b7{echo}\r\r\n").into_bytes();
+            bytes.extend_from_slice(&input[frame..]);
+            let result = Session::start_on_console(Transcript {
+                input: Cursor::new(bytes),
+                output: &output,
+            });
+            assert!(result.is_ok(), "{echo:?}");
+        }
     }
 
     #[test]
