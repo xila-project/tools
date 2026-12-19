@@ -57,6 +57,8 @@ impl Port {
             .flow_control(serialport::FlowControl::None)
             .timeout(READ_INTERVAL);
         let inner = open_port(builder, pseudo_terminal)?;
+        // Input from an earlier command can still be in the buffer.
+        inner.clear(serialport::ClearBuffer::Input)?;
         Ok(Self {
             inner,
             cancellation,

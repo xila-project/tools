@@ -269,7 +269,12 @@ fn the_command_line_reports_session_errors() {
     thread::scope(|scope| {
         let worker = scope.spawn(move || {
             responder.expect_start();
-            responder.send(Message::Done);
+            responder.send(Message::Welcome {
+                version: VERSION - 1,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            });
             responder.expect_start();
             responder.text(b"User name: ");
             responder.greet();
@@ -348,4 +353,22 @@ fn control_c_discards_an_incomplete_transfer() {
         data: &data[..MAXIMUM_DATA],
     });
     cancel(child, &mut responder);
+
+    // The acknowledgement of the last chunk and some console text arrive late.
+    // They must not disturb the next command.
+    responder.send(Message::Done);
+    responder.text(b"Late output\n");
+    let child = device_command(&port, &["metadata", REMOTE])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    responder.greet();
+    responder.expect(Message::Statistics { path: REMOTE });
+    responder.send(Message::FileStatistics {
+        kind: EntryKind::File,
+        size: 3,
+    });
+    responder.end();
+    successful(child.wait_with_output().unwrap());
 }
