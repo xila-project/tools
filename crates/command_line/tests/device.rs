@@ -3,6 +3,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
+    os::fd::AsRawFd,
     process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
@@ -53,15 +54,28 @@ impl Responder {
         self.port.get_mut().write_all(text).unwrap();
     }
 
-    fn expect_start(&mut self) {
+    fn expect_line(&mut self, expected: &str) {
         let mut line = String::new();
         self.port.read_line(&mut line).unwrap();
-        assert_eq!(line, "transfer serve\n");
+        assert_eq!(line, expected);
+    }
+
+    /// The program asks for a shell prompt with a carriage return.
+    fn expect_probe(&mut self) {
+        let mut byte = [0];
+        self.port.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"\r");
+    }
+
+    fn expect_start(&mut self) {
+        self.expect_probe();
+        self.text(b"\r\ntester@xila:/$ \x1b7");
+        self.expect_line("transfer serve\n");
     }
 
     fn greet(&mut self) {
         self.expect_start();
-        self.text(b"tester@xila:/$ transfer serve\r\nConsole log ");
+        self.text(b"transfer serve\r\nConsole log ");
         self.send(Message::Welcome {
             version: VERSION,
             privileged: true,
@@ -88,6 +102,16 @@ fn pseudo_terminal() -> (Responder, TTYPort, String) {
         decoder: LineDecoder::new(),
     };
     (responder, terminal, name)
+}
+
+fn terminal_settings(terminal: &TTYPort) -> libc::termios {
+    // SAFETY: the structure is plain data and the descriptor is open.
+    let mut settings = unsafe { std::mem::zeroed::<libc::termios>() };
+    assert_eq!(
+        unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut settings) },
+        0
+    );
+    settings
 }
 
 fn device_command(port: &str, arguments: &[&str]) -> Command {
@@ -255,17 +279,43 @@ fn the_command_line_reports_session_errors() {
         device(missing.to_str().unwrap(), &["metadata", REMOTE]),
         "Cannot open",
     );
-    let (mut responder, _terminal, port) = pseudo_terminal();
-    let modem_error = Command::new(env!("CARGO_BIN_EXE_xila"))
-        .args(["device", "--port", &port, "metadata", REMOTE])
-        .output()
-        .unwrap();
-    failed(modem_error, "Cannot open");
+    let (mut responder, terminal, port) = pseudo_terminal();
+    let existing = scratch.path().join("existing");
+    fs::write(&existing, b"keep").unwrap();
+    let pull = ["pull", REMOTE, existing.to_str().unwrap()];
+    // The destination check runs before the program opens the port.
     failed(
-        device(&port, &["metadata", REMOTE]),
-        "leave the device at its shell prompt",
+        device(missing.to_str().unwrap(), &pull),
+        "destination already exists",
     );
-    responder.expect_start();
+    assert_eq!(fs::read(&existing).unwrap(), b"keep");
+    // A pseudo terminal starts without HUPCL. A serial port has it.
+    let mut settings = terminal_settings(&terminal);
+    settings.c_cflag |= libc::HUPCL;
+    // SAFETY: the structure is valid and the descriptor is open.
+    assert_eq!(
+        unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &settings) },
+        0
+    );
+    // At a login prompt, the program types a carriage return and nothing else.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            responder.expect_probe();
+            responder.text(b"User name: ");
+        });
+        failed(
+            device(&port, &["metadata", REMOTE]),
+            "Log in on the device console first",
+        );
+    });
+    assert!(responder.port.buffer().is_empty());
+    assert_eq!(
+        responder.port.get_ref().bytes_to_read().unwrap(),
+        0,
+        "the program typed more than a carriage return"
+    );
+    // The port must still release DTR and RTS when it closes.
+    assert_ne!(terminal_settings(&terminal).c_cflag & libc::HUPCL, 0);
     thread::scope(|scope| {
         let worker = scope.spawn(move || {
             responder.expect_start();
@@ -275,8 +325,6 @@ fn the_command_line_reports_session_errors() {
                 maximum_data: MAXIMUM_DATA as u16,
                 services: Services::default(),
             });
-            responder.expect_start();
-            responder.text(b"User name: ");
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Failure {
@@ -299,7 +347,6 @@ fn the_command_line_reports_session_errors() {
         let pull = ["pull", REMOTE, unreachable_destination.to_str().unwrap()];
         failed(device(&port, &pull), "No such file or directory");
         failed(device(&port, &stat), "Cannot start the transfer session");
-        failed(device(&port, &stat), "Log in on the device console");
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
         failed(device(&port, &stat), "The device transfer timed out");
         worker.join().unwrap();

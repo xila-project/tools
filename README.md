@@ -103,8 +103,12 @@ xila package bundle archive ./Weather.app ./Weather.xpk
 Run Xila firmware built with `development_transfer`. Log in on the console
 and run `sudo transfer enable` once. The setting persists across restarts.
 Disconnect your terminal without logging out or resetting the board.
-Leave the device at its shell prompt. Each `xila device` command starts
-`transfer serve` and returns the console to the shell when it finishes.
+Leave the device at an empty shell prompt. Each `xila device` command sends a
+carriage return, the Enter key, and waits for a prompt that ends with `$ `.
+Then it starts `transfer serve`, and returns the console to the shell when it
+finishes. If no shell prompt shows, the command types nothing more. At a login
+prompt, the carriage return is one empty answer, so at `Password: ` it counts
+as one empty password attempt.
 Run `sudo transfer disable` to turn transfers off.
 
 Set `PORT` to the serial port or the pseudo terminal path. Put port options
@@ -130,14 +134,15 @@ stops after 60 seconds without a valid request while it waits for a command.
 
 Control+C discards a partial download and sends an interrupt to the console.
 During a transfer, the responder discards its staging file and returns to
-the shell.
+the shell. A second Control+C cannot stop a blocked serial write flush. If a
+device stops reading, end the `xila` process.
 
-On Linux, opening a serial port can change DTR and RTS before `xila` can set
-them. The command clears both lines together and disables hangup on close.
-On Windows, the serial driver starts with flow control disabled and the
-command sets DTR and RTS inactive after it opens the port. The command keeps
-the port open for the entire session. Physical reset behavior depends on the
-board and its serial driver.
+`xila` keeps DTR and RTS asserted while the port is open. The USB consoles
+send output only while DTR is asserted. An ESP32 board resets only when the
+two lines differ. On Linux and macOS, the kernel asserts both lines when the
+port opens and releases both when it closes. On Windows, `xila` asserts DTR
+before RTS and releases RTS before DTR. Reset behaviour depends on the board
+and its serial driver.
 
 The session user's file permissions apply. Uploads, removal and execution
 also require root or the `sudo` group. Both transfers verify SHA-256 before

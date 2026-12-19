@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use serialport::{SerialPort, SerialPortBuilder};
+use serialport::SerialPort;
 
 const READ_INTERVAL: Duration = Duration::from_millis(100);
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
@@ -45,24 +45,40 @@ pub(super) struct Port {
 }
 
 impl Port {
-    pub(super) fn open(
-        path: &str,
-        baud_rate: u32,
-        pseudo_terminal: bool,
-        cancellation: Cancellation,
-    ) -> io::Result<Self> {
+    pub(super) fn open(path: &str, baud_rate: u32, cancellation: Cancellation) -> io::Result<Self> {
         cancellation.check()?;
-        let builder = serialport::new(path, baud_rate)
+        // The USB consoles send output only while DTR is asserted, and an
+        // ESP32 resets only when DTR and RTS differ. So keep both asserted.
+        // The kernel of Linux and macOS asserts both when it opens the port,
+        // and releases both when it closes the port.
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut inner = serialport::new(path, baud_rate)
             .preserve_dtr_on_open()
             .flow_control(serialport::FlowControl::None)
-            .timeout(READ_INTERVAL);
-        let inner = open_port(builder, pseudo_terminal)?;
+            .timeout(READ_INTERVAL)
+            .open()?;
+        // Windows opens with both lines released. Assert DTR first: RTS
+        // alone resets an ESP32.
+        #[cfg(windows)]
+        {
+            inner.write_data_terminal_ready(true)?;
+            inner.write_request_to_send(true)?;
+        }
         // Input from an earlier command can still be in the buffer.
         inner.clear(serialport::ClearBuffer::Input)?;
         Ok(Self {
             inner,
             cancellation,
         })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Port {
+    fn drop(&mut self) {
+        // Release RTS first, so that RTS is never asserted alone.
+        let _ = self.inner.write_request_to_send(false);
+        let _ = self.inner.write_data_terminal_ready(false);
     }
 }
 
@@ -81,48 +97,6 @@ impl Write for Port {
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }
-}
-
-#[cfg(unix)]
-fn open_port(builder: SerialPortBuilder, pseudo_terminal: bool) -> io::Result<Box<dyn SerialPort>> {
-    use std::{mem::MaybeUninit, os::fd::AsRawFd};
-
-    let port = builder.open_native()?;
-    let descriptor = port.as_raw_fd();
-    let mut attributes = MaybeUninit::uninit();
-    // Clear both lines in one call. An intermediate line state can reset
-    // a board. Disable hangup so closing the port leaves them inactive.
-    // SAFETY: the port owns the descriptor and both pointers are valid.
-    unsafe {
-        if !pseudo_terminal {
-            let lines = libc::TIOCM_DTR | libc::TIOCM_RTS;
-            terminal_result(libc::ioctl(descriptor, libc::TIOCMBIC, &lines))?;
-        }
-        terminal_result(libc::tcgetattr(descriptor, attributes.as_mut_ptr()))?;
-        let mut attributes = attributes.assume_init();
-        attributes.c_cflag &= !libc::HUPCL;
-        terminal_result(libc::tcsetattr(descriptor, libc::TCSANOW, &attributes))?;
-    }
-    Ok(Box::new(port))
-}
-
-#[cfg(unix)]
-fn terminal_result(result: libc::c_int) -> io::Result<()> {
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn open_port(builder: SerialPortBuilder, pseudo_terminal: bool) -> io::Result<Box<dyn SerialPort>> {
-    let mut port = builder.open()?;
-    if !pseudo_terminal {
-        port.write_data_terminal_ready(false)?;
-        port.write_request_to_send(false)?;
-    }
-    Ok(port)
 }
 
 #[cfg(test)]

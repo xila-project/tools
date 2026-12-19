@@ -113,6 +113,13 @@ impl<'a> PreparedCommand<'a> {
                 source,
                 destination,
             } => {
+                // Fail before the download. A link counts as a destination.
+                if Path::new(destination).symlink_metadata().is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "The local destination already exists.",
+                    ));
+                }
                 let parent = Path::new(destination)
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
@@ -177,17 +184,18 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     } else {
         TransportKind::Serial
     };
-    let port = Port::open(
-        arguments.port,
-        arguments.baud_rate,
-        arguments.pseudo_terminal,
-        cancellation,
-    )
-    .map_err(|error| format!("Cannot open {}: {error}", arguments.port))?;
+    let port = Port::open(arguments.port, arguments.baud_rate, cancellation)
+        .map_err(|error| format!("Cannot open {}: {error}", arguments.port))?;
     let mut session = Session::start_on_console_with_transport(port, transport_kind, timeout)
         .map_err(|error| {
-            if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof) {
-                format!("No response from the console on {}. Log in and leave the device at its shell prompt.", arguments.port)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+            ) {
+                format!(
+                    "No shell prompt on {}. Log in on the device console first.",
+                    arguments.port
+                )
             } else {
                 format!("Cannot start the transfer session: {error}")
             }
