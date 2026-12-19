@@ -11,6 +11,8 @@
 //! Xila memory manager with [`image::instantiate_global_allocator!`].
 
 mod crash_command;
+#[cfg(feature = "device_transfer")]
+mod device_command;
 
 use getargs_derive::{GetArgs, Subcommand, ValueEnum};
 use image::{Geometry, Profile, ProfileSources};
@@ -34,6 +36,9 @@ pub enum Command<'a> {
     Image(ImageCommandLine<'a>),
     /// Decode Xila crash reports.
     Crash(crash_command::CrashCommandLine<'a>),
+    /// Copy files and run programs on a connected device.
+    #[cfg(feature = "device_transfer")]
+    Device(device_command::DeviceCommandLine<'a>),
     /// Build, sign and verify Xila packages and package registries.
     Package(package_builder::CommandLine<'a>),
 }
@@ -143,6 +148,8 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
         }) => build_image(&arguments),
         Command::Package(command_line) => package_builder::execute(command_line),
         Command::Crash(command_line) => crash_command::execute(command_line),
+        #[cfg(feature = "device_transfer")]
+        Command::Device(command_line) => device_command::execute(command_line),
     }
 }
 

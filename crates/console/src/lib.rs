@@ -1,13 +1,20 @@
 //! Host sessions for the Xila console protocol on an open byte stream.
 
 use std::io::{self, BufReader, Read, Write};
+#[cfg(feature = "file_transfer")]
+use std::time::{Duration, Instant};
+
+#[cfg(feature = "file_transfer")]
+mod transfer;
+#[cfg(feature = "file_transfer")]
+pub use transfer::TransportKind;
 
 pub use console_protocol::{
     EntryKind, Services,
     debugging::{PixelFormat, Screenshot},
 };
 use console_protocol::{
-    Event, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message, VERSION,
+    Event, FailureCode, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message, VERSION,
     debugging::{Request, Response},
 };
 
@@ -31,6 +38,10 @@ pub struct Session<Transport> {
     services: Services,
     privileged: bool,
     maximum_data: u16,
+    #[cfg(feature = "file_transfer")]
+    transport_kind: TransportKind,
+    #[cfg(feature = "file_transfer")]
+    response_timeout: Option<Duration>,
 }
 
 impl<Transport: Read + Write> Session<Transport> {
@@ -50,16 +61,46 @@ impl<Transport: Read + Write> Session<Transport> {
     }
 
     fn accept_greeting(transport: Transport, command: Option<&str>) -> io::Result<Self> {
-        let mut session = Self {
+        let mut session = Self::new(transport);
+        session.greet(command)?;
+        Ok(session)
+    }
+
+    fn new(transport: Transport) -> Self {
+        Self {
             transport: BufReader::new(transport),
             decoder: LineDecoder::new(),
             output: [0; MAXIMUM_LINE],
             services: Services::default(),
             privileged: false,
             maximum_data: 0,
-        };
-        (session.services, session.privileged, session.maximum_data) =
-            session.receive(command, |message| match message {
+            #[cfg(feature = "file_transfer")]
+            transport_kind: TransportKind::PseudoTerminal,
+            #[cfg(feature = "file_transfer")]
+            response_timeout: None,
+        }
+    }
+
+    /// Request a greeting from an already started responder. Use this when
+    /// opening a port can discard the initial greeting. The transport must
+    /// also have a read timeout to bound a read when the device is silent.
+    #[cfg(feature = "file_transfer")]
+    pub fn connect(
+        transport: Transport,
+        transport_kind: TransportKind,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        let mut session = Self::new(transport);
+        session.transport_kind = transport_kind;
+        session.response_timeout = Some(timeout);
+        session.send(Message::Hello { version: VERSION })?;
+        session.greet(None)?;
+        Ok(session)
+    }
+
+    fn greet(&mut self, command: Option<&str>) -> io::Result<()> {
+        (self.services, self.privileged, self.maximum_data) =
+            self.receive(command, |message| match message {
                 Message::Welcome {
                     version: VERSION,
                     privileged,
@@ -73,7 +114,7 @@ impl<Transport: Read + Write> Session<Transport> {
                 }
                 _ => Err(invalid_data("Expected the console greeting.")),
             })?;
-        Ok(session)
+        Ok(())
     }
 
     pub fn services(&self) -> Services {
@@ -90,12 +131,7 @@ impl<Transport: Read + Write> Session<Transport> {
 
     /// Read the type and size of a device path.
     pub fn statistics(&mut self, path: &str) -> io::Result<FileStatistics> {
-        if !self.services.file_transfer {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "File transfer is unavailable.",
-            ));
-        }
+        self.require_file_transfer()?;
         self.send(Message::Statistics { path })?;
         self.receive(None, |message| match message {
             Message::FileStatistics { kind, size } => Ok(Some(FileStatistics { kind, size })),
@@ -141,9 +177,27 @@ impl<Transport: Read + Write> Session<Transport> {
         })
     }
 
+    fn require_file_transfer(&self) -> io::Result<()> {
+        if self.services.file_transfer {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "File transfer is unavailable.",
+            ))
+        }
+    }
+
     fn send(&mut self, message: Message<'_>) -> io::Result<()> {
         let length = console_protocol::encode_frame(&message, &mut self.output)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        #[cfg(feature = "file_transfer")]
+        if length > self.transport_kind.frame_limit() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The request exceeds the serial frame limit. Use a shorter device path or fewer arguments.",
+            ));
+        }
         let transport = self.transport.get_mut();
         transport.write_all(&self.output[..length])?;
         transport.flush()
@@ -152,17 +206,61 @@ impl<Transport: Read + Write> Session<Transport> {
     fn receive<ResultValue>(
         &mut self,
         command: Option<&str>,
+        receive: impl FnMut(Message<'_>) -> io::Result<Option<ResultValue>>,
+    ) -> io::Result<ResultValue> {
+        self.receive_with_text(command, None, receive)
+    }
+
+    fn receive_with_text<ResultValue>(
+        &mut self,
+        command: Option<&str>,
+        mut text_output: Option<&mut dyn Write>,
         mut receive: impl FnMut(Message<'_>) -> io::Result<Option<ResultValue>>,
     ) -> io::Result<ResultValue> {
         let mut byte = [0];
+        #[cfg(feature = "file_transfer")]
+        let mut last_response = Instant::now();
         loop {
+            #[cfg(feature = "file_transfer")]
+            if self
+                .response_timeout
+                .is_some_and(|timeout| last_response.elapsed() >= timeout)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The device did not send a response.",
+                ));
+            }
             self.transport.read_exact(&mut byte)?;
             match self.decoder.push(byte[0]) {
                 Some(Event::Line {
                     frame: Some(Ok(Message::Failure { code, text })),
                     ..
                 }) => {
-                    return Err(io::Error::other(format!("{code:?}: {text}")));
+                    let kind = match code {
+                        FailureCode::PermissionDenied => io::ErrorKind::PermissionDenied,
+                        FailureCode::NotFound => io::ErrorKind::NotFound,
+                        FailureCode::DigestMismatch | FailureCode::SizeMismatch => {
+                            io::ErrorKind::InvalidData
+                        }
+                        _ => io::ErrorKind::Other,
+                    };
+                    let text = if code == FailureCode::PermissionDenied {
+                        format!("Permission denied: {text}")
+                    } else {
+                        format!("{code:?}: {text}")
+                    };
+                    return Err(io::Error::new(kind, text));
+                }
+                Some(Event::Line {
+                    frame: Some(Err(console_protocol::Error::InvalidChecksum)),
+                    ..
+                }) => return Err(invalid_data("The console frame failed its CRC check.")),
+                Some(Event::Line {
+                    frame: Some(Ok(Message::Welcome { .. })),
+                    ..
+                }) if self.maximum_data != 0 => {
+                    // There can be both an initial greeting and a reply to Hello.
                 }
                 Some(Event::Line {
                     frame: Some(Ok(message)),
@@ -171,9 +269,15 @@ impl<Transport: Read + Write> Session<Transport> {
                     if let Some(result) = receive(message)? {
                         return Ok(result);
                     }
+                    #[cfg(feature = "file_transfer")]
+                    {
+                        last_response = Instant::now();
+                    }
                 }
-                Some(Event::Line { text, frame: None }) if byte[0] == b'\n' => {
-                    if let Some(command) = command {
+                Some(Event::Line { text, frame: None }) => {
+                    if let Some(command) = command
+                        && byte[0] == b'\n'
+                    {
                         let text = String::from_utf8_lossy(text);
                         let text = text.trim();
                         let is_echo = text.strip_suffix(command).is_some_and(|prefix| {
@@ -183,6 +287,13 @@ impl<Transport: Read + Write> Session<Transport> {
                         if !text.is_empty() && !is_echo {
                             return Err(io::Error::other(text.to_owned()));
                         }
+                    }
+                    if let Some(output) = text_output.as_deref_mut() {
+                        output.write_all(text)?;
+                        if byte[0] == b'\n' {
+                            output.write_all(b"\n")?;
+                        }
+                        output.flush()?;
                     }
                 }
                 _ => {}
@@ -435,8 +546,109 @@ mod tests {
         );
         assert_eq!(
             session.statistics("/image").unwrap_err().to_string(),
-            "PermissionDenied: Cannot read this path."
+            "Permission denied: Cannot read this path."
         );
+    }
+
+    #[test]
+    fn corrupted_frames_report_a_crc_error() {
+        let output = RefCell::new(Vec::new());
+        let mut bytes = input(&[]).into_inner();
+        let start = bytes.len();
+        append_frame(&mut bytes, Message::Done);
+        // Change an encoded CRC byte without changing the message kind.
+        bytes[start + 6] = if bytes[start + 6] == b'A' { b'B' } else { b'A' };
+        let mut session = Session::accept(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .unwrap();
+        assert_eq!(
+            session.statistics("/image").unwrap_err().to_string(),
+            "The console frame failed its CRC check."
+        );
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn uploads_obey_the_transport_and_responder_chunk_limits() {
+        use sha2::{Digest, Sha256};
+
+        let content = [42; 1030];
+        let path = "/data";
+        for (transport, advertised, limit, content) in [
+            (TransportKind::Serial, 512, 176, &content[..]),
+            (TransportKind::PseudoTerminal, 512, 512, &content[..]),
+            (TransportKind::Serial, 64, 64, &content[..]),
+            (TransportKind::PseudoTerminal, 512, 512, &content[..0]),
+        ] {
+            let digest = Sha256::digest(content).into();
+            let mut replies = Vec::new();
+            append_frame(
+                &mut replies,
+                Message::Welcome {
+                    version: VERSION,
+                    privileged: true,
+                    maximum_data: advertised,
+                    services: Services {
+                        file_transfer: true,
+                        debugging: false,
+                    },
+                },
+            );
+            for _ in 0..content.len().div_ceil(limit) + 2 {
+                append_frame(&mut replies, Message::Done);
+            }
+            let output = RefCell::new(Vec::new());
+            let mut session = Session::connect(
+                Transcript {
+                    input: Cursor::new(replies),
+                    output: &output,
+                },
+                transport,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+
+            let mut acknowledged = Vec::new();
+            session
+                .push(
+                    path,
+                    content.len() as u64,
+                    &mut Cursor::new(content),
+                    |sent| {
+                        acknowledged.push(sent);
+                    },
+                )
+                .unwrap();
+
+            let mut expected = Vec::new();
+            append_frame(&mut expected, Message::Hello { version: VERSION });
+            append_frame(
+                &mut expected,
+                Message::WriteBegin {
+                    path,
+                    size: content.len() as u64,
+                },
+            );
+            for chunk in content.chunks(limit) {
+                append_frame(&mut expected, Message::WriteData { data: chunk });
+            }
+            append_frame(&mut expected, Message::WriteEnd { digest });
+            assert_eq!(output.into_inner(), expected);
+            assert_eq!(acknowledged.len(), content.len().div_ceil(limit));
+            assert_eq!(
+                acknowledged.last().copied().unwrap_or(0),
+                content.len() as u64
+            );
+            if transport == TransportKind::Serial {
+                assert!(
+                    expected
+                        .split_inclusive(|&byte| byte == b'\n')
+                        .all(|line| line.len() <= 256)
+                );
+            }
+        }
     }
 
     #[test]
