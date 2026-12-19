@@ -37,41 +37,43 @@ pub struct DeviceCommandLine<'a> {
 #[derive(Debug, Subcommand)]
 pub enum DeviceCommand<'a> {
     /// Copy a local file to the device.
-    Push(CopyArguments<'a>),
+    Push {
+        #[arg(value_name = "SOURCE")]
+        source: &'a str,
+        #[arg(value_name = "DESTINATION")]
+        destination: &'a str,
+    },
     /// Copy a device file to a new local file.
-    Pull(CopyArguments<'a>),
+    Pull {
+        #[arg(value_name = "SOURCE")]
+        source: &'a str,
+        #[arg(value_name = "DESTINATION")]
+        destination: &'a str,
+    },
     /// List a device directory.
-    List(PathArguments<'a>),
+    List {
+        #[arg(value_name = "REMOTE")]
+        remote: &'a str,
+    },
     /// Show the kind and size of a device path.
-    Metadata(PathArguments<'a>),
+    Metadata {
+        #[arg(value_name = "REMOTE")]
+        remote: &'a str,
+    },
     /// Remove a device file or an empty directory.
-    Remove(PathArguments<'a>),
+    Remove {
+        #[arg(value_name = "REMOTE")]
+        remote: &'a str,
+    },
     /// Run an executable and display its output.
-    Run(RunArguments<'a>),
-}
-
-#[derive(Debug, GetArgs)]
-pub struct CopyArguments<'a> {
-    #[arg(value_name = "SOURCE")]
-    source: &'a str,
-    #[arg(value_name = "DESTINATION")]
-    destination: &'a str,
-}
-
-#[derive(Debug, GetArgs)]
-pub struct PathArguments<'a> {
-    #[arg(value_name = "REMOTE")]
-    remote: &'a str,
-}
-
-#[derive(Debug, GetArgs)]
-pub struct RunArguments<'a> {
-    /// Executable name or absolute path on the device.
-    #[arg(value_name = "EXECUTABLE")]
-    executable: &'a str,
-    /// Arguments passed after `--`.
-    #[arg(last, value_name = "ARGUMENT")]
-    arguments: Vec<&'a str>,
+    Run {
+        /// Executable name or absolute path on the device.
+        #[arg(value_name = "EXECUTABLE")]
+        executable: &'a str,
+        /// Arguments passed after `--`.
+        #[arg(last, value_name = "ARGUMENT")]
+        arguments: Vec<&'a str>,
+    },
 }
 
 enum PreparedCommand<'a> {
@@ -80,13 +82,16 @@ enum PreparedCommand<'a> {
     List(&'a str),
     Metadata(&'a str),
     Remove(&'a str),
-    Run(RunArguments<'a>),
+    Run(&'a str, Vec<&'a str>),
 }
 
 impl<'a> PreparedCommand<'a> {
     fn prepare(command: DeviceCommand<'a>) -> io::Result<Self> {
         Ok(match command {
-            DeviceCommand::Push(arguments) => {
+            DeviceCommand::Push {
+                source,
+                destination,
+            } => {
                 let mut options = File::options();
                 options.read(true);
                 #[cfg(unix)]
@@ -94,7 +99,7 @@ impl<'a> PreparedCommand<'a> {
                     use std::os::unix::fs::OpenOptionsExt;
                     options.custom_flags(libc::O_NONBLOCK);
                 }
-                let input = options.open(arguments.source)?;
+                let input = options.open(source)?;
                 let metadata = input.metadata()?;
                 if !metadata.is_file() {
                     return Err(io::Error::new(
@@ -102,20 +107,26 @@ impl<'a> PreparedCommand<'a> {
                         "The local source must be a regular file.",
                     ));
                 }
-                Self::Push(arguments.destination, input, metadata.len())
+                Self::Push(destination, input, metadata.len())
             }
-            DeviceCommand::Pull(arguments) => {
-                let parent = Path::new(arguments.destination)
+            DeviceCommand::Pull {
+                source,
+                destination,
+            } => {
+                let parent = Path::new(destination)
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
                     .unwrap_or(Path::new("."));
                 let file = tempfile::NamedTempFile::new_in(parent)?;
-                Self::Pull(arguments.source, arguments.destination, file)
+                Self::Pull(source, destination, file)
             }
-            DeviceCommand::List(arguments) => Self::List(arguments.remote),
-            DeviceCommand::Metadata(arguments) => Self::Metadata(arguments.remote),
-            DeviceCommand::Remove(arguments) => Self::Remove(arguments.remote),
-            DeviceCommand::Run(arguments) => Self::Run(arguments),
+            DeviceCommand::List { remote } => Self::List(remote),
+            DeviceCommand::Metadata { remote } => Self::Metadata(remote),
+            DeviceCommand::Remove { remote } => Self::Remove(remote),
+            DeviceCommand::Run {
+                executable,
+                arguments,
+            } => Self::Run(executable, arguments),
         })
     }
 
@@ -146,8 +157,8 @@ impl<'a> PreparedCommand<'a> {
                 writeln!(output, "{:?}\t{}", statistics.kind, statistics.size)?;
             }
             Self::Remove(remote) => session.remove(remote)?,
-            Self::Run(arguments) => {
-                return session.run(arguments.executable, &arguments.arguments, &mut output);
+            Self::Run(executable, arguments) => {
+                return session.run(executable, &arguments, &mut output);
             }
         }
         Ok(0)
