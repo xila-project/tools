@@ -25,6 +25,7 @@ cargo install --locked --git https://github.com/xila-project/tools xila-tools
 xila --help
 xila image build --help
 xila package --help
+xila device --help
 ```
 
 ### File system images
@@ -97,6 +98,60 @@ xila package bundle build ./weather ./Weather.app
 xila package bundle archive ./Weather.app ./Weather.xpk
 ```
 
+### Running devices
+
+Run Xila firmware built with `development_transfer`. Log in on the console
+and run `sudo transfer enable` once. The setting persists across restarts.
+Disconnect your terminal without logging out or resetting the board.
+Leave the device at an empty shell prompt. Each `xila device` command sends a
+carriage return, the Enter key, and waits for a prompt that ends with `$ `.
+Then it starts `transfer serve`, and returns the console to the shell when it
+finishes. If no shell prompt shows, the command types nothing more. At a login
+prompt, the carriage return is one empty answer, so at `Password: ` it counts
+as one empty password attempt.
+Run `sudo transfer disable` to turn transfers off.
+
+Set `PORT` to the serial port or the pseudo terminal path. Put port options
+before the subcommand. Use `--baud-rate` to override 115200 bits per second
+or `--pseudo-terminal` to allow full frames on a pseudo terminal.
+
+```sh
+xila device --port "$PORT" push ./example.txt /temporary/example.txt
+xila device --port "$PORT" pull /temporary/example.txt ./copy.txt
+xila device --port "$PORT" list /temporary
+xila device --port "$PORT" metadata /temporary/example.txt
+xila device --port "$PORT" remove /temporary/example.txt
+xila device --port "$PORT" run package -- list
+```
+
+Use absolute device paths. For `run`, a name in `/applications/executables`
+also works. It prints console output and reports a nonzero exit status as an
+error. It does not forward keyboard input. Console lines over 696 bytes can
+be lost. Use `--timeout` to change the host's 10-second idle timeout.
+Program output keeps a `run` session active. A program that prints nothing
+for longer than the timeout ends the command with an error. The responder
+stops after 60 seconds without a valid request while it waits for a command.
+
+Control+C discards a partial download and sends an interrupt to the console.
+During a transfer, the responder discards its staging file and returns to
+the shell. A second Control+C cannot stop a blocked serial write flush. If a
+device stops reading, end the `xila` process.
+
+`xila` keeps DTR and RTS asserted while the port is open. The USB consoles
+send output only while DTR is asserted. An ESP32 board resets only when the
+two lines differ. On Linux and macOS, the kernel asserts both lines when the
+port opens and releases both when it closes. On Windows, `xila` asserts DTR
+before RTS and releases RTS before DTR. Reset behaviour depends on the board
+and its serial driver.
+
+The session user's file permissions apply. Uploads, removal and execution
+also require root or the `sudo` group. Both transfers verify SHA-256 before
+publishing the destination. Downloads do not overwrite local files.
+Progress goes to standard error. Use shorter paths or arguments when a
+serial request is too large.
+
+Build `xila-tools` with `--no-default-features` to omit `device_transfer`.
+
 ### Crash reports
 
 Use the ELF file from the exact firmware or native build that produced the
@@ -118,6 +173,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | --- | --- |
 | `xila-tools-image` (`crates/image`) | Image engine library: profiles, staging, image geometry (MBR or raw, block size), a host file-backed drive and memory manager, LittleFS population and verification |
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
+| `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 
 ## Place in the Xila dependency graph
