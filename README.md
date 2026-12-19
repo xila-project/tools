@@ -124,8 +124,9 @@ Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. It prints console output and reports a nonzero exit status as an
 error. It does not forward keyboard input. Console lines over 696 bytes can
 be lost. Use `--timeout` to change the host's 10-second idle timeout.
-Program output keeps a `run` session active. The responder stops after
-60 seconds without a valid request while it waits for a command.
+Program output keeps a `run` session active. A program that prints nothing
+for longer than the timeout ends the command with an error. The responder
+stops after 60 seconds without a valid request while it waits for a command.
 
 Control+C discards a partial download and sends an interrupt to the console.
 During a transfer, the responder discards its staging file and returns to
