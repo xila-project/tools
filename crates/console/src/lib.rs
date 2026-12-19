@@ -49,10 +49,31 @@ impl<Transport: Read + Write> Session<Transport> {
     ///
     /// A complete text line from the shell before the greeting reports an
     /// error. Empty lines and echoes of the start command are ignored.
-    pub fn start_on_console(mut transport: Transport) -> io::Result<Self> {
+    pub fn start_on_console(transport: Transport) -> io::Result<Self> {
+        Self::new(transport).start_responder()
+    }
+
+    /// Start the responder on an authenticated shell with explicit transport limits.
+    ///
+    /// The transport can return shorter read timeouts to poll for cancellation.
+    #[cfg(feature = "file_transfer")]
+    pub fn start_on_console_with_transport(
+        transport: Transport,
+        transport_kind: TransportKind,
+        idle_timeout: Duration,
+    ) -> io::Result<Self> {
+        let mut session = Self::new(transport);
+        session.transport_kind = transport_kind;
+        session.response_timeout = Some(idle_timeout);
+        session.start_responder()
+    }
+
+    fn start_responder(mut self) -> io::Result<Self> {
+        let transport = self.transport.get_mut();
         writeln!(transport, "{START_COMMAND}")?;
         transport.flush()?;
-        Self::accept_greeting(transport, Some(START_COMMAND))
+        self.greet(Some(START_COMMAND))?;
+        Ok(self)
     }
 
     /// Wait for the greeting on an already started transport.
@@ -75,7 +96,7 @@ impl<Transport: Read + Write> Session<Transport> {
             privileged: false,
             maximum_data: 0,
             #[cfg(feature = "file_transfer")]
-            transport_kind: TransportKind::PseudoTerminal,
+            transport_kind: TransportKind::Serial,
             #[cfg(feature = "file_transfer")]
             response_timeout: None,
         }
@@ -231,7 +252,17 @@ impl<Transport: Read + Write> Session<Transport> {
                     "The device did not send a response.",
                 ));
             }
-            self.transport.read_exact(&mut byte)?;
+            if let Err(error) = self.transport.read_exact(&mut byte) {
+                #[cfg(feature = "file_transfer")]
+                if error.kind() == io::ErrorKind::TimedOut && self.response_timeout.is_some() {
+                    continue;
+                }
+                return Err(error);
+            }
+            #[cfg(feature = "file_transfer")]
+            if text_output.is_some() {
+                last_response = Instant::now();
+            }
             match self.decoder.push(byte[0]) {
                 Some(Event::Line {
                     frame: Some(Ok(Message::Failure { code, text })),
@@ -297,6 +328,16 @@ impl<Transport: Read + Write> Session<Transport> {
                     }
                 }
                 _ => {}
+            }
+            if command.is_some()
+                && [b"User name: ".as_slice(), b"Password: ", b"password: "]
+                    .iter()
+                    .any(|prompt| self.decoder.partial_line().ends_with(prompt))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Log in on the device console before running xila device.",
+                ));
             }
         }
     }
@@ -433,6 +474,72 @@ mod tests {
             assert_eq!(result.err().unwrap().to_string(), error);
             assert_eq!(*output.borrow(), b"transfer serve\n");
         }
+    }
+
+    #[test]
+    fn start_on_console_reports_partial_login_prompts() {
+        for prompt in [b"User name: ".as_slice(), b"Password: "] {
+            let output = RefCell::new(Vec::new());
+            let error = Session::start_on_console(Transcript {
+                input: Cursor::new(prompt.to_vec()),
+                output: &output,
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("Log in on the device console"));
+        }
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn a_started_session_transfers_files_and_runs_programs() {
+        use sha2::{Digest, Sha256};
+
+        let output = RefCell::new(Vec::new());
+        let mut session = Session::start_on_console_with_transport(
+            Transcript {
+                input: input(&[
+                    Message::Entry {
+                        kind: EntryKind::File,
+                        size: 3,
+                        name: "file",
+                    },
+                    Message::Done,
+                    Message::Data { data: b"abc" },
+                    Message::DataEnd {
+                        digest: Sha256::digest(b"abc").into(),
+                    },
+                    Message::Done,
+                    Message::Done,
+                    Message::Exited { status: 7 },
+                ]),
+                output: &output,
+            },
+            TransportKind::PseudoTerminal,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        session
+            .list("/", |name, _| {
+                names.push(name.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(names, ["file"]);
+        let mut file = Vec::new();
+        assert_eq!(session.pull("/file", &mut file, |_| {}).unwrap(), 3);
+        assert_eq!(file, b"abc");
+        session.remove("/file").unwrap();
+        assert_eq!(
+            session
+                .run("program", &["argument"], &mut io::sink())
+                .unwrap(),
+            7
+        );
+        session.interrupt().unwrap();
+        assert!(output.borrow().ends_with(&[console_protocol::INTERRUPT]));
     }
 
     #[test]

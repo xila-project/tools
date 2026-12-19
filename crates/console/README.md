@@ -17,3 +17,7 @@ directories, remove entries and run executables. Use `Session::connect` when
 the responder is running and opening the port can discard its greeting.
 Select the serial transport to limit outgoing data chunks to 176 bytes.
 Pseudo terminals can use the responder's full chunk size, up to 512 bytes.
+
+Use `Session::start_on_console_with_transport` to start the responder with
+an idle timeout and explicit transport limits. During program execution,
+console output also counts as activity. Serial framing is the default.
