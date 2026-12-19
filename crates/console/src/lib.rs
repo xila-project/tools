@@ -19,6 +19,8 @@ use console_protocol::{
 };
 
 const START_COMMAND: &str = "transfer serve";
+/// The end of the prompt `user@host:directory$ ` of the shell.
+const SHELL_PROMPT_END: &[u8] = b"$ ";
 
 /// Metadata for a device file system entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,8 +49,10 @@ pub struct Session<Transport> {
 impl<Transport: Read + Write> Session<Transport> {
     /// Start the responder on an already authenticated shell.
     ///
-    /// A complete text line from the shell before the greeting reports an
-    /// error. Empty lines and echoes of the start command are ignored.
+    /// Send a line feed, then type the start command only after a shell prompt
+    /// shows. Text before the prompt is ignored. At a login prompt, the line
+    /// feed is one empty answer. After the command, a text line other than a
+    /// prompt or the echo reports an error.
     pub fn start_on_console(transport: Transport) -> io::Result<Self> {
         Self::new(transport).start_responder()
     }
@@ -69,11 +73,46 @@ impl<Transport: Read + Write> Session<Transport> {
     }
 
     fn start_responder(mut self) -> io::Result<Self> {
+        self.await_shell_prompt()?;
         let transport = self.transport.get_mut();
         writeln!(transport, "{START_COMMAND}")?;
         transport.flush()?;
         self.greet(Some(START_COMMAND))?;
         Ok(self)
+    }
+
+    /// Send a line feed and wait for the shell prompt. A login prompt never
+    /// receives text, because nothing else is typed without a shell prompt.
+    fn await_shell_prompt(&mut self) -> io::Result<()> {
+        let transport = self.transport.get_mut();
+        transport.write_all(b"\n")?;
+        transport.flush()?;
+        #[cfg(feature = "file_transfer")]
+        let start = Instant::now();
+        let mut byte = [0];
+        while !self.decoder.partial_line().ends_with(SHELL_PROMPT_END) {
+            #[cfg(feature = "file_transfer")]
+            if self
+                .response_timeout
+                .is_some_and(|timeout| start.elapsed() >= timeout)
+            {
+                return Err(no_shell_prompt());
+            }
+            match self.transport.read_exact(&mut byte) {
+                Ok(()) => {
+                    self.decoder.push(byte[0]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    #[cfg(feature = "file_transfer")]
+                    if self.response_timeout.is_some() {
+                        continue;
+                    }
+                    return Err(no_shell_prompt());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     /// Wait for the greeting on an already started transport.
@@ -133,9 +172,6 @@ impl<Transport: Read + Write> Session<Transport> {
                 Message::Welcome { .. } => {
                     Err(invalid_data("Unsupported console protocol parameters."))
                 }
-                // A frame of an earlier session can still arrive after the
-                // command that starts a new responder.
-                _ if command.is_some() => Ok(None),
                 _ => Err(invalid_data("Expected the console greeting.")),
             })?;
         Ok(())
@@ -270,6 +306,12 @@ impl<Transport: Read + Write> Session<Transport> {
                 last_response = Instant::now();
             }
             match self.decoder.push(byte[0]) {
+                // A frame of an earlier session, also a failure, can still
+                // arrive after the command that starts a new responder.
+                Some(Event::Line {
+                    frame: Some(Ok(message)),
+                    ..
+                }) if command.is_some() && !matches!(message, Message::Welcome { .. }) => {}
                 Some(Event::Line {
                     frame: Some(Ok(Message::Failure { code, text })),
                     ..
@@ -315,13 +357,13 @@ impl<Transport: Read + Write> Session<Transport> {
                     if let Some(command) = command
                         && byte[0] == b'\n'
                     {
-                        let text = String::from_utf8_lossy(text);
+                        // The prompt can carry the cursor save sequence.
+                        let text = String::from_utf8_lossy(text).replace("\x1b7", "");
                         let text = text.trim();
-                        let is_echo = text.strip_suffix(command).is_some_and(|prefix| {
-                            let prefix = prefix.strip_suffix("\x1b7").unwrap_or(prefix);
-                            prefix.is_empty() || prefix.ends_with("$ ")
-                        });
-                        if !text.is_empty() && !is_echo {
+                        let is_echo = text
+                            .strip_suffix(command)
+                            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("$ "));
+                        if !text.is_empty() && !text.ends_with('$') && !is_echo {
                             return Err(io::Error::other(text.to_owned()));
                         }
                     }
@@ -335,18 +377,15 @@ impl<Transport: Read + Write> Session<Transport> {
                 }
                 _ => {}
             }
-            if command.is_some()
-                && [b"User name: ".as_slice(), b"Password: ", b"password: "]
-                    .iter()
-                    .any(|prompt| self.decoder.partial_line().ends_with(prompt))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Log in on the device console before running xila device.",
-                ));
-            }
         }
     }
+}
+
+fn no_shell_prompt() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "No shell prompt. Log in on the device console first.",
+    )
 }
 
 fn invalid_data(error: impl ToString) -> io::Error {
@@ -388,7 +427,7 @@ mod tests {
 
     fn input(messages: &[Message<'_>]) -> Cursor<Vec<u8>> {
         let mut input =
-            b"root@xila:/$ \x1b7transfer serve\r\n\r\nconsole log on the same line ".to_vec();
+            b"\r\nroot@xila:/$ \x1b7transfer serve\r\n\r\nconsole log on the same line ".to_vec();
         append_frame(
             &mut input,
             Message::Welcome {
@@ -453,7 +492,7 @@ mod tests {
         assert_eq!(pixels, [1, 2, 3, 4]);
         session.finish().unwrap();
 
-        let mut expected = b"transfer serve\n".to_vec();
+        let mut expected = b"\ntransfer serve\n".to_vec();
         append_frame(&mut expected, request);
         append_frame(&mut expected, Message::DebugRequest(Request::Screenshot));
         append_frame(&mut expected, Message::End);
@@ -471,36 +510,56 @@ mod tests {
             ("transfer serve", "Permission denied: transfer serve"),
         ] {
             let output = RefCell::new(Vec::new());
-            let mut transcript = format!("{echo}\r\n{error}\r\n").into_bytes();
+            // The first prompt fills its row: the shell adds a line feed.
+            let mut transcript =
+                format!("root@xila:/$ \x1b7\r\n{echo}\r\n{error}\r\n").into_bytes();
             transcript.extend(input(&[]).into_inner());
             let result = Session::start_on_console(Transcript {
                 input: Cursor::new(transcript),
                 output: &output,
             });
             assert_eq!(result.err().unwrap().to_string(), error);
-            assert_eq!(*output.borrow(), b"transfer serve\n");
+            assert_eq!(*output.borrow(), b"\ntransfer serve\n");
         }
     }
 
     #[test]
-    fn start_on_console_reports_partial_login_prompts() {
-        for prompt in [b"User name: ".as_slice(), b"Password: "] {
+    fn start_on_console_types_nothing_without_a_shell_prompt() {
+        for prompt in [b"User name: ".as_slice(), b"Mot de passe : ", b"a$\r\n"] {
             let output = RefCell::new(Vec::new());
-            let error = Session::start_on_console(Transcript {
+            let result = Session::start_on_console(Transcript {
                 input: Cursor::new(prompt.to_vec()),
                 output: &output,
-            })
-            .err()
-            .unwrap();
-            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-            assert!(error.to_string().contains("Log in on the device console"));
+            });
+            assert!(result.is_err());
+            assert_eq!(*output.borrow(), b"\n");
         }
+    }
+
+    #[test]
+    fn start_on_console_ignores_text_before_the_prompt() {
+        let mut bytes = b"A log line\r\nPassword: \r\nUser name: ".to_vec();
+        bytes.extend_from_slice(input(&[]).get_ref());
+        let output = RefCell::new(Vec::new());
+        let result = Session::start_on_console(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        });
+        assert!(result.is_ok());
+        assert_eq!(*output.borrow(), b"\ntransfer serve\n");
     }
 
     #[test]
     fn start_on_console_skips_frames_of_an_earlier_session() {
-        let mut bytes = Vec::new();
+        let mut bytes = b"root@xila:/$ ".to_vec();
         append_frame(&mut bytes, Message::Done);
+        append_frame(
+            &mut bytes,
+            Message::Failure {
+                code: FailureCode::Failed,
+                text: "An earlier session failed.",
+            },
+        );
         bytes.extend_from_slice(input(&[]).get_ref());
         let output = RefCell::new(Vec::new());
         let transcript = |bytes| Transcript {
@@ -509,6 +568,39 @@ mod tests {
         };
         assert!(Session::start_on_console(transcript(bytes.clone())).is_ok());
         assert!(Session::accept(transcript(bytes)).is_err());
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn start_on_console_stops_at_the_timeout_without_a_shell_prompt() {
+        struct Silent<'a>(&'a RefCell<Vec<u8>>);
+
+        impl Read for Silent<'_> {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+
+        impl Write for Silent<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.borrow_mut().write(data)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = RefCell::new(Vec::new());
+        let error = Session::start_on_console_with_transport(
+            Silent(&output),
+            TransportKind::Serial,
+            Duration::from_millis(10),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("Log in on the device console"));
+        assert_eq!(*output.borrow(), b"\n");
     }
 
     #[cfg(feature = "file_transfer")]

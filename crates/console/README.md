@@ -4,7 +4,10 @@ Host session library for version 2 of the Xila console protocol.
 
 Pass an open byte stream to `Session::accept` when the responder is running.
 For an authenticated shell, `Session::start_on_console` starts the responder
-first. It returns a plain-text shell error if the responder fails to start.
+first. It sends a line feed and types `transfer serve` only after a shell
+prompt that ends with `$ ` shows. At a login prompt, it types nothing more
+and returns an error. The line feed is one empty answer to that prompt. It
+returns a plain-text shell error if the responder fails to start.
 Configure transport timeouts before opening a session. If a Done frame is
 lost, the request waits for the transport timeout.
 
