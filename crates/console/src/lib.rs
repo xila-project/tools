@@ -49,7 +49,7 @@ pub struct Session<Transport> {
 impl<Transport: Read + Write> Session<Transport> {
     /// Start the responder on an already authenticated shell.
     ///
-    /// Send a line feed, then type the start command only after a shell prompt
+    /// Send a carriage return, then type the start command only after a shell prompt
     /// shows. Text before the prompt is ignored. At a login prompt, the line
     /// feed is one empty answer. After the command, a text line other than a
     /// prompt or the echo reports an error.
@@ -81,11 +81,13 @@ impl<Transport: Read + Write> Session<Transport> {
         Ok(self)
     }
 
-    /// Send a line feed and wait for the shell prompt. A login prompt never
+    /// Send a carriage return and wait for the shell prompt. A login prompt never
     /// receives text, because nothing else is typed without a shell prompt.
     fn await_shell_prompt(&mut self) -> io::Result<()> {
         let transport = self.transport.get_mut();
-        transport.write_all(b"\n")?;
+        // Not a line feed: the line editor of the device drops a line feed that
+        // follows a carriage return, which a terminal sends for Enter.
+        transport.write_all(b"\r")?;
         transport.flush()?;
         #[cfg(feature = "file_transfer")]
         let start = Instant::now();
@@ -492,7 +494,7 @@ mod tests {
         assert_eq!(pixels, [1, 2, 3, 4]);
         session.finish().unwrap();
 
-        let mut expected = b"\ntransfer serve\n".to_vec();
+        let mut expected = b"\rtransfer serve\n".to_vec();
         append_frame(&mut expected, request);
         append_frame(&mut expected, Message::DebugRequest(Request::Screenshot));
         append_frame(&mut expected, Message::End);
@@ -519,7 +521,7 @@ mod tests {
                 output: &output,
             });
             assert_eq!(result.err().unwrap().to_string(), error);
-            assert_eq!(*output.borrow(), b"\ntransfer serve\n");
+            assert_eq!(*output.borrow(), b"\rtransfer serve\n");
         }
     }
 
@@ -532,7 +534,7 @@ mod tests {
                 output: &output,
             });
             assert!(result.is_err());
-            assert_eq!(*output.borrow(), b"\n");
+            assert_eq!(*output.borrow(), b"\r");
         }
     }
 
@@ -546,7 +548,7 @@ mod tests {
             output: &output,
         });
         assert!(result.is_ok());
-        assert_eq!(*output.borrow(), b"\ntransfer serve\n");
+        assert_eq!(*output.borrow(), b"\rtransfer serve\n");
     }
 
     #[test]
@@ -600,7 +602,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("Log in on the device console"));
-        assert_eq!(*output.borrow(), b"\n");
+        assert_eq!(*output.borrow(), b"\r");
     }
 
     #[cfg(feature = "file_transfer")]
