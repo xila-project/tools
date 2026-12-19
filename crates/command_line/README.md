@@ -1,6 +1,9 @@
 # xila-tools
 
-The xila command line: Xila developer tools for file system images and packages
+The Xila developer command line.
+
+The default `device_transfer` Cargo feature enables `xila device`.
+See [Running devices](../../README.md#running-devices).
 
 ## Design decisions
 
