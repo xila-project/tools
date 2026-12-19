@@ -102,10 +102,10 @@ xila package bundle archive ./Weather.app ./Weather.xpk
 
 Run Xila firmware built with `development_transfer`. Log in on the console
 and run `sudo transfer enable` once. The setting persists across restarts.
-Start `transfer serve`, then disconnect the terminal without resetting the
-device or logging out. Start the responder again before each host command.
-To recover an interrupted session, reconnect the terminal and press
-Control+C. Run `sudo transfer disable` to turn transfers off.
+Disconnect your terminal without logging out or resetting the board.
+Leave the device at its shell prompt. Each `xila device` command starts
+`transfer serve` and returns the console to the shell when it finishes.
+Run `sudo transfer disable` to turn transfers off.
 
 Set `PORT` to the serial port or the pseudo terminal path. Put port options
 before the subcommand. Use `--baud-rate` to override 115200 bits per second
@@ -114,8 +114,8 @@ or `--pseudo-terminal` to allow full frames on a pseudo terminal.
 ```sh
 xila device --port "$PORT" push ./example.txt /temporary/example.txt
 xila device --port "$PORT" pull /temporary/example.txt ./copy.txt
-xila device --port "$PORT" ls /temporary
-xila device --port "$PORT" stat /temporary/example.txt
+xila device --port "$PORT" list /temporary
+xila device --port "$PORT" metadata /temporary/example.txt
 xila device --port "$PORT" remove /temporary/example.txt
 xila device --port "$PORT" run package -- list
 ```
@@ -123,12 +123,26 @@ xila device --port "$PORT" run package -- list
 Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. It prints console output and reports a nonzero exit status as an
 error. It does not forward keyboard input. Console lines over 696 bytes can
-be lost. Use `--timeout` to change the 10-second response limit.
+be lost. Use `--timeout` to change the host's 10-second idle timeout.
+Program output keeps a `run` session active. The responder stops after
+60 seconds without a valid request while it waits for a command.
+
+Control+C discards a partial download and sends an interrupt to the console.
+During a transfer, the responder discards its staging file and returns to
+the shell.
+
+On Linux, opening a serial port can change DTR and RTS before `xila` can set
+them. The command clears both lines together and disables hangup on close.
+On Windows, the serial driver starts with flow control disabled and the
+command sets DTR and RTS inactive after it opens the port. The command keeps
+the port open for the entire session. Physical reset behavior depends on the
+board and its serial driver.
 
 The session user's file permissions apply. Uploads, removal and execution
 also require root or the `sudo` group. Both transfers verify SHA-256 before
 publishing the destination. Downloads do not overwrite local files.
-Progress goes to standard error. Use shorter paths or arguments when a serial request is too large.
+Progress goes to standard error. Use shorter paths or arguments when a
+serial request is too large.
 
 Build `xila-tools` with `--no-default-features` to omit `device_transfer`.
 

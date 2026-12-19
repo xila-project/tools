@@ -2,8 +2,8 @@
 
 use std::{
     fs,
-    io::{BufReader, Read, Write},
-    process::{Command, Output},
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
 };
@@ -53,9 +53,15 @@ impl Responder {
         self.port.get_mut().write_all(text).unwrap();
     }
 
+    fn expect_start(&mut self) {
+        let mut line = String::new();
+        self.port.read_line(&mut line).unwrap();
+        assert_eq!(line, "transfer serve\n");
+    }
+
     fn greet(&mut self) {
-        self.expect(Message::Hello { version: VERSION });
-        self.text(b"Console log ");
+        self.expect_start();
+        self.text(b"tester@xila:/$ transfer serve\r\nConsole log ");
         self.send(Message::Welcome {
             version: VERSION,
             privileged: true,
@@ -84,12 +90,22 @@ fn pseudo_terminal() -> (Responder, TTYPort, String) {
     (responder, terminal, name)
 }
 
+fn device_command(port: &str, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xila"));
+    command.args([
+        "device",
+        "--port",
+        port,
+        "--pseudo-terminal",
+        "--timeout",
+        "2",
+    ]);
+    command.args(arguments);
+    command
+}
+
 fn device(port: &str, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_xila"))
-        .args(["device", "--port", port, "--timeout", "2"])
-        .args(arguments)
-        .output()
-        .unwrap()
+    device_command(port, arguments).output().unwrap()
 }
 
 fn successful(output: Output) -> Output {
@@ -119,7 +135,7 @@ fn the_command_line_uses_the_console_protocol() {
                 size: content.len() as u64,
             });
             responder.send(Message::Done);
-            for chunk in content.chunks(176) {
+            for chunk in content.chunks(MAXIMUM_DATA) {
                 responder.expect(Message::WriteData { data: chunk });
                 responder.send(Message::Done);
             }
@@ -161,6 +177,10 @@ fn the_command_line_uses_the_console_protocol() {
             });
             responder.text(b"First line\r\n");
             responder.send(Message::Done);
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(800));
+                responder.text(b"Working\n");
+            }
             responder.text(b"Last line");
             responder.send(Message::Exited { status: 7 });
             responder.end();
@@ -176,24 +196,22 @@ fn the_command_line_uses_the_console_protocol() {
         assert!(
             String::from_utf8_lossy(&output.stderr).contains("Uploaded and verified 1190 bytes")
         );
-        let download = [
-            "--pseudo-terminal",
-            "pull",
-            REMOTE,
-            downloaded.to_str().unwrap(),
-        ];
+        let download = ["pull", REMOTE, downloaded.to_str().unwrap()];
         successful(device(&port, &download));
         assert_eq!(fs::read(&downloaded).unwrap(), contents);
-        let output = successful(device(&port, &["ls", "/temporary"]));
+        let output = successful(device(&port, &["list", "/temporary"]));
         assert_eq!(output.stdout, b"File\t1190\t\"test.bin\"\n");
-        let output = successful(device(&port, &["stat", REMOTE]));
+        let output = successful(device(&port, &["metadata", REMOTE]));
         assert_eq!(output.stdout, b"File\t1190\n");
         let output = device(
             &port,
             &["run", "package", "--", "list", "--example", "two words"],
         );
         assert!(!output.status.success());
-        assert_eq!(output.stdout, b"First line\nLast line");
+        assert_eq!(
+            output.stdout,
+            b"First line\nWorking\nWorking\nWorking\nLast line"
+        );
         assert!(String::from_utf8_lossy(&output.stderr).contains("exited with status 7"));
         successful(device(&port, &["remove", REMOTE]));
         worker.join().unwrap();
@@ -234,18 +252,26 @@ fn the_command_line_reports_session_errors() {
     let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let missing = scratch.path().join("missing");
     failed(
-        device(missing.to_str().unwrap(), &["stat", REMOTE]),
+        device(missing.to_str().unwrap(), &["metadata", REMOTE]),
         "Cannot open",
     );
     let (mut responder, _terminal, port) = pseudo_terminal();
-    failed(device(&port, &["stat", REMOTE]), "start 'transfer serve'");
-    responder.expect(Message::Hello { version: VERSION });
+    let modem_error = Command::new(env!("CARGO_BIN_EXE_xila"))
+        .args(["device", "--port", &port, "metadata", REMOTE])
+        .output()
+        .unwrap();
+    failed(modem_error, "Cannot open");
+    failed(
+        device(&port, &["metadata", REMOTE]),
+        "leave the device at its shell prompt",
+    );
+    responder.expect_start();
     thread::scope(|scope| {
         let worker = scope.spawn(move || {
-            responder.expect(Message::Hello { version: VERSION });
+            responder.expect_start();
             responder.send(Message::Done);
-            responder.greet();
-            responder.interrupt();
+            responder.expect_start();
+            responder.text(b"User name: ");
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Failure {
@@ -258,12 +284,68 @@ fn the_command_line_reports_session_errors() {
             responder.interrupt();
             responder
         });
-        let stat = ["stat", REMOTE];
+        let stat = ["metadata", REMOTE];
         let push = ["push", scratch.path().to_str().unwrap(), REMOTE];
+        failed(
+            device(missing.to_str().unwrap(), &push),
+            "must be a regular file",
+        );
+        let unreachable_destination = missing.join("download");
+        let pull = ["pull", REMOTE, unreachable_destination.to_str().unwrap()];
+        failed(device(&port, &pull), "No such file or directory");
         failed(device(&port, &stat), "Cannot start the transfer session");
-        failed(device(&port, &push), "must be a regular file");
+        failed(device(&port, &stat), "Log in on the device console");
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
         failed(device(&port, &stat), "The device transfer timed out");
         worker.join().unwrap();
     });
+}
+
+fn cancel(child: Child, responder: &mut Responder) {
+    // SAFETY: the live child belongs to this test.
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    responder.interrupt();
+    failed(
+        child.wait_with_output().unwrap(),
+        "Transfer interrupted by Control+C",
+    );
+}
+
+#[test]
+fn control_c_discards_an_incomplete_transfer() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let local = scratch.path().join("download");
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let child = device_command(&port, &["pull", REMOTE, local.to_str().unwrap()])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    responder.greet();
+    responder.expect(Message::Read { path: REMOTE });
+    responder.send(Message::Data {
+        data: b"partial file",
+    });
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+    cancel(child, &mut responder);
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+
+    let data = [42; MAXIMUM_DATA * 2];
+    fs::write(&local, data).unwrap();
+    let child = device_command(&port, &["push", local.to_str().unwrap(), REMOTE])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    responder.greet();
+    responder.expect(Message::WriteBegin {
+        path: REMOTE,
+        size: data.len() as u64,
+    });
+    responder.send(Message::Done);
+    responder.expect(Message::WriteData {
+        data: &data[..MAXIMUM_DATA],
+    });
+    cancel(child, &mut responder);
 }
