@@ -252,12 +252,15 @@ impl<Transport: Read + Write> Session<Transport> {
                     "The device did not send a response.",
                 ));
             }
-            if let Err(error) = self.transport.read_exact(&mut byte) {
+            match self.transport.read_exact(&mut byte) {
                 #[cfg(feature = "file_transfer")]
-                if error.kind() == io::ErrorKind::TimedOut && self.response_timeout.is_some() {
+                Err(error)
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && self.response_timeout.is_some() =>
+                {
                     continue;
                 }
-                return Err(error);
+                result => result?,
             }
             #[cfg(feature = "file_transfer")]
             if text_output.is_some() {
