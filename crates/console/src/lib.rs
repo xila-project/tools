@@ -497,23 +497,25 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         let output = RefCell::new(Vec::new());
+        let mut input = input(&[
+            Message::Entry {
+                kind: EntryKind::File,
+                size: 3,
+                name: "file",
+            },
+            Message::Done,
+            Message::Data { data: b"abc" },
+            Message::DataEnd {
+                digest: Sha256::digest(b"abc").into(),
+            },
+            Message::Done,
+            Message::Done,
+        ]);
+        input.get_mut().extend_from_slice(b"First line\nLast line");
+        append_frame(input.get_mut(), Message::Exited { status: 7 });
         let mut session = Session::start_on_console_with_transport(
             Transcript {
-                input: input(&[
-                    Message::Entry {
-                        kind: EntryKind::File,
-                        size: 3,
-                        name: "file",
-                    },
-                    Message::Done,
-                    Message::Data { data: b"abc" },
-                    Message::DataEnd {
-                        digest: Sha256::digest(b"abc").into(),
-                    },
-                    Message::Done,
-                    Message::Done,
-                    Message::Exited { status: 7 },
-                ]),
+                input,
                 output: &output,
             },
             TransportKind::PseudoTerminal,
@@ -532,14 +534,57 @@ mod tests {
         assert_eq!(session.pull("/file", &mut file, |_| {}).unwrap(), 3);
         assert_eq!(file, b"abc");
         session.remove("/file").unwrap();
+        let mut program_output = Vec::new();
         assert_eq!(
             session
-                .run("program", &["argument"], &mut io::sink())
+                .run("program", &["argument"], &mut program_output)
                 .unwrap(),
             7
         );
+        assert_eq!(program_output, b"First line\nLast line");
         session.interrupt().unwrap();
         assert!(output.borrow().ends_with(&[console_protocol::INTERRUPT]));
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn a_poll_timeout_does_not_end_the_session() {
+        struct PollOnce<'a>(Transcript<'a>, bool);
+
+        impl Read for PollOnce<'_> {
+            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.1) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                self.0.read(data)
+            }
+        }
+
+        impl Write for PollOnce<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.write(data)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+
+        let output = RefCell::new(Vec::new());
+        let transcript = || Transcript {
+            input: input(&[]),
+            output: &output,
+        };
+        let session = Session::start_on_console_with_transport(
+            PollOnce(transcript(), true),
+            TransportKind::Serial,
+            Duration::from_secs(5),
+        );
+        assert!(session.is_ok());
+        let error = Session::start_on_console(PollOnce(transcript(), true))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -670,6 +715,8 @@ mod tests {
         assert!(bad_reply().list("/image", |_, _| Ok(())).is_err());
         assert!(bad_reply().pull("/image", &mut io::sink(), |_| {}).is_err());
         assert!(bad_reply().remove("/image").is_err());
+        let mut mismatch = accept_responses(&output, &[Message::DataEnd { digest: [0; 32] }]);
+        assert!(mismatch.pull("/image", &mut io::sink(), |_| {}).is_err());
         assert!(bad_reply().run("program", &[], &mut io::sink()).is_err());
         assert!(bad_reply().run("program", &[""], &mut io::sink()).is_err());
 
