@@ -104,7 +104,7 @@ Run Xila firmware built with `development_transfer`. Log in on the console
 and run `sudo transfer enable` once. The setting persists across restarts.
 Disconnect your terminal without logging out or resetting the board.
 Leave the device at an empty shell prompt. Each `xila device` command sends a
-carriage return, the Enter key, and waits for a prompt that ends with `$ `.
+carriage return (the Enter key) and waits for a prompt that ends with `$ `.
 Then it starts `transfer serve`, and returns the console to the shell when it
 finishes. If no shell prompt shows, the command types nothing more. At a login
 prompt, the carriage return is one empty answer, so at `Password: ` it counts
@@ -138,11 +138,11 @@ the shell. A second Control+C cannot stop a blocked serial write flush. If a
 device stops reading, end the `xila` process.
 
 `xila` keeps DTR and RTS asserted while the port is open. The USB consoles
-send output only while DTR is asserted. An ESP32 board resets only when the
-two lines differ. On Linux and macOS, the kernel asserts both lines when the
-port opens and releases both when it closes. On Windows, `xila` asserts DTR
-before RTS and releases RTS before DTR. Reset behaviour depends on the board
-and its serial driver.
+send output only while DTR is asserted. An ESP32 board resets when RTS is
+asserted and DTR is not. On Linux and macOS, the kernel asserts both lines
+when the port opens and releases both when it closes, when HUPCL is set (the
+default). On Windows, `xila` asserts DTR before RTS and releases RTS before
+DTR. Reset behaviour depends on the board and its serial driver.
 
 The session user's file permissions apply. Uploads, removal and execution
 also require root or the `sudo` group. Both transfers verify SHA-256 before

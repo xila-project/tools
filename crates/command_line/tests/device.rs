@@ -353,6 +353,28 @@ fn the_command_line_reports_session_errors() {
     });
 }
 
+#[test]
+fn a_timeout_after_the_shell_prompt_reports_the_missing_greeting() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.expect_start();
+            // The shell prompt was found and the start command was typed.
+            // Send no greeting: the command times out waiting for it.
+            thread::sleep(Duration::from_secs(3));
+            responder
+        });
+        let output = device(&port, &["metadata", REMOTE]);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("Cannot start the transfer session"),
+            "{error}"
+        );
+        assert!(!error.contains("No shell prompt"), "{error}");
+    });
+}
+
 fn cancel(child: Child, responder: &mut Responder) {
     // SAFETY: the live child belongs to this test.
     assert_eq!(

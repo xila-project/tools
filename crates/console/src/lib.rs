@@ -111,6 +111,9 @@ impl<Transport: Read + Write> Session<Transport> {
                     }
                     return Err(no_shell_prompt());
                 }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(no_shell_prompt());
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -393,7 +396,7 @@ impl<Transport: Read + Write> Session<Transport> {
 
 fn no_shell_prompt() -> io::Error {
     io::Error::new(
-        io::ErrorKind::TimedOut,
+        io::ErrorKind::NotFound,
         "No shell prompt. Log in on the device console first.",
     )
 }
@@ -725,7 +728,7 @@ mod tests {
         let error = Session::start_on_console(PollOnce(transcript(), true))
             .err()
             .unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
