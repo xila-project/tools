@@ -133,6 +133,9 @@ impl<Transport: Read + Write> Session<Transport> {
                 Message::Welcome { .. } => {
                     Err(invalid_data("Unsupported console protocol parameters."))
                 }
+                // A frame of an earlier session can still arrive after the
+                // command that starts a new responder.
+                _ if command.is_some() => Ok(None),
                 _ => Err(invalid_data("Expected the console greeting.")),
             })?;
         Ok(())
@@ -492,6 +495,20 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             assert!(error.to_string().contains("Log in on the device console"));
         }
+    }
+
+    #[test]
+    fn start_on_console_skips_frames_of_an_earlier_session() {
+        let mut bytes = Vec::new();
+        append_frame(&mut bytes, Message::Done);
+        bytes.extend_from_slice(input(&[]).get_ref());
+        let output = RefCell::new(Vec::new());
+        let transcript = |bytes| Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        };
+        assert!(Session::start_on_console(transcript(bytes.clone())).is_ok());
+        assert!(Session::accept(transcript(bytes)).is_err());
     }
 
     #[cfg(feature = "file_transfer")]
