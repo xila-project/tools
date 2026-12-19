@@ -1,13 +1,13 @@
 use std::io;
 
-use console_protocol::{MAXIMUM_DATA, MAXIMUM_LINE, Message};
+use console_protocol::{MAXIMUM_DATA, Message};
 use sha2::{Digest, Sha256};
 
 use super::{FileStatistics, Session, invalid_data};
 
 /// The Espressif console can queue 256 input bytes. A write frame with
 /// 176 data bytes encodes to 248 bytes, including the line feed.
-const SERIAL_FRAME_LIMIT: usize = 256;
+pub(crate) const SERIAL_FRAME_LIMIT: usize = 256;
 const SERIAL_DATA_LIMIT: usize = 176;
 
 /// Limits that apply to requests on the host transport.
@@ -18,13 +18,6 @@ pub enum TransportKind {
 }
 
 impl TransportKind {
-    pub(crate) fn frame_limit(self) -> usize {
-        match self {
-            Self::Serial => SERIAL_FRAME_LIMIT,
-            Self::PseudoTerminal => MAXIMUM_LINE,
-        }
-    }
-
     fn data_limit(self, advertised: u16) -> usize {
         usize::from(advertised).min(match self {
             Self::Serial => SERIAL_DATA_LIMIT,

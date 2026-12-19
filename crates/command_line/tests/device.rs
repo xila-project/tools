@@ -23,20 +23,13 @@ struct Responder {
 }
 
 impl Responder {
-    fn new(port: TTYPort) -> Self {
-        Self {
-            port: BufReader::new(port),
-            decoder: LineDecoder::new(),
-        }
-    }
-
     fn send(&mut self, message: Message<'_>) {
         let mut line = [0; MAXIMUM_LINE];
         let length = encode_frame(&message, &mut line).unwrap();
         self.port.get_mut().write_all(&line[..length]).unwrap();
     }
 
-    fn receive<Value>(&mut self, accept: impl FnOnce(Message<'_>) -> Value) -> Value {
+    fn expect(&mut self, message: Message<'_>) {
         let mut byte = [0];
         loop {
             self.port.read_exact(&mut byte).unwrap();
@@ -44,18 +37,25 @@ impl Responder {
                 frame: Some(frame), ..
             }) = self.decoder.push(byte[0])
             {
-                return accept(frame.unwrap());
+                assert_eq!(frame.unwrap(), message);
+                return;
             }
         }
     }
 
-    fn expect(&mut self, message: Message<'_>) {
-        self.receive(|received| assert_eq!(received, message));
+    fn interrupt(&mut self) {
+        let mut byte = [0];
+        self.port.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [console_protocol::INTERRUPT]);
+    }
+
+    fn text(&mut self, text: &[u8]) {
+        self.port.get_mut().write_all(text).unwrap();
     }
 
     fn greet(&mut self) {
         self.expect(Message::Hello { version: VERSION });
-        self.port.get_mut().write_all(b"Console log ").unwrap();
+        self.text(b"Console log ");
         self.send(Message::Welcome {
             version: VERSION,
             privileged: true,
@@ -77,7 +77,11 @@ fn pseudo_terminal() -> (Responder, TTYPort, String) {
     let (mut controller, terminal) = TTYPort::pair().unwrap();
     controller.set_timeout(Duration::from_secs(10)).unwrap();
     let name = terminal.name().unwrap();
-    (Responder::new(controller), terminal, name)
+    let responder = Responder {
+        port: BufReader::new(controller),
+        decoder: LineDecoder::new(),
+    };
+    (responder, terminal, name)
 }
 
 fn device(port: &str, arguments: &[&str]) -> Output {
@@ -155,13 +159,9 @@ fn the_command_line_uses_the_console_protocol() {
                 path: "package",
                 arguments: "list\0--example\0two words",
             });
-            responder
-                .port
-                .get_mut()
-                .write_all(b"First line\r\n")
-                .unwrap();
+            responder.text(b"First line\r\n");
             responder.send(Message::Done);
-            responder.port.get_mut().write_all(b"Last line").unwrap();
+            responder.text(b"Last line");
             responder.send(Message::Exited { status: 7 });
             responder.end();
 
@@ -176,15 +176,13 @@ fn the_command_line_uses_the_console_protocol() {
         assert!(
             String::from_utf8_lossy(&output.stderr).contains("Uploaded and verified 1190 bytes")
         );
-        successful(device(
-            &port,
-            &[
-                "--pseudo-terminal",
-                "pull",
-                REMOTE,
-                downloaded.to_str().unwrap(),
-            ],
-        ));
+        let download = [
+            "--pseudo-terminal",
+            "pull",
+            REMOTE,
+            downloaded.to_str().unwrap(),
+        ];
+        successful(device(&port, &download));
         assert_eq!(fs::read(&downloaded).unwrap(), contents);
         let output = successful(device(&port, &["ls", "/temporary"]));
         assert_eq!(output.stdout, b"File\t1190\t\"test.bin\"\n");
@@ -215,57 +213,57 @@ fn a_failed_download_leaves_no_local_file() {
                 data: b"wrong content",
             });
             responder.send(Message::DataEnd { digest: [0; 32] });
-            let mut byte = [0];
-            responder.port.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, [console_protocol::INTERRUPT]);
+            responder.interrupt();
         });
-        let output = device(&port, &["pull", REMOTE, downloaded.to_str().unwrap()]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("SHA-256 digest does not match"));
+        failed(
+            device(&port, &["pull", REMOTE, downloaded.to_str().unwrap()]),
+            "SHA-256 digest does not match",
+        );
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
     });
 }
 
-#[test]
-fn the_command_line_explains_a_missing_responder_and_permission_denied() {
-    let (mut responder, _terminal, port) = pseudo_terminal();
-    let output = device(&port, &["stat", REMOTE]);
+fn failed(output: Output, diagnostic: &str) {
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("start 'transfer serve'"));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains(diagnostic), "{error}");
+}
 
-    // Consume the Hello request that timed out on the host.
+#[test]
+fn the_command_line_reports_session_errors() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let missing = scratch.path().join("missing");
+    failed(
+        device(missing.to_str().unwrap(), &["stat", REMOTE]),
+        "Cannot open",
+    );
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    failed(device(&port, &["stat", REMOTE]), "start 'transfer serve'");
     responder.expect(Message::Hello { version: VERSION });
     thread::scope(|scope| {
-        scope.spawn(move || {
+        let worker = scope.spawn(move || {
+            responder.expect(Message::Hello { version: VERSION });
+            responder.send(Message::Done);
+            responder.greet();
+            responder.interrupt();
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Failure {
                 code: FailureCode::PermissionDenied,
                 text: "Cannot remove this file.",
             });
-            let mut byte = [0];
-            responder.port.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, [console_protocol::INTERRUPT]);
-        });
-        let output = device(&port, &["remove", REMOTE]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied"));
-    });
-}
-
-#[test]
-fn the_command_line_reports_a_timeout_after_the_greeting() {
-    let (mut responder, _terminal, port) = pseudo_terminal();
-    thread::scope(|scope| {
-        scope.spawn(move || {
+            responder.interrupt();
             responder.greet();
             responder.expect(Message::Statistics { path: REMOTE });
-            let mut byte = [0];
-            responder.port.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, [console_protocol::INTERRUPT]);
+            responder.interrupt();
+            responder
         });
-        let output = device(&port, &["stat", REMOTE]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("The device transfer timed out"));
+        let stat = ["stat", REMOTE];
+        let push = ["push", scratch.path().to_str().unwrap(), REMOTE];
+        failed(device(&port, &stat), "Cannot start the transfer session");
+        failed(device(&port, &push), "must be a regular file");
+        failed(device(&port, &["remove", REMOTE]), "Permission denied");
+        failed(device(&port, &stat), "The device transfer timed out");
+        worker.join().unwrap();
     });
 }

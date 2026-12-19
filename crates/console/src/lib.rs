@@ -192,7 +192,7 @@ impl<Transport: Read + Write> Session<Transport> {
         let length = console_protocol::encode_frame(&message, &mut self.output)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
         #[cfg(feature = "file_transfer")]
-        if length > self.transport_kind.frame_limit() {
+        if self.transport_kind == TransportKind::Serial && length > transfer::SERIAL_FRAME_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "The request exceeds the serial frame limit. Use a shorter device path or fewer arguments.",
@@ -537,16 +537,46 @@ mod tests {
         );
         assert!(output.borrow().is_empty());
 
-        let mut session = accept_responses(
-            &output,
-            &[Message::Failure {
-                code: console_protocol::FailureCode::PermissionDenied,
+        for (code, expected) in [
+            (
+                FailureCode::PermissionDenied,
+                io::ErrorKind::PermissionDenied,
+            ),
+            (FailureCode::NotFound, io::ErrorKind::NotFound),
+            (FailureCode::DigestMismatch, io::ErrorKind::InvalidData),
+            (FailureCode::InvalidRequest, io::ErrorKind::Other),
+        ] {
+            let response = Message::Failure {
+                code,
                 text: "Cannot read this path.",
-            }],
-        );
+            };
+            let mut session = accept_responses(&output, &[response]);
+            assert_eq!(session.statistics("/image").unwrap_err().kind(), expected);
+        }
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn transfer_rejects_bad_requests_and_responses() {
+        let output = RefCell::new(Vec::new());
+        let bad_reply = || accept_responses(&output, &[Message::Exited { status: 0 }]);
+        assert!(bad_reply().list("/image", |_, _| Ok(())).is_err());
+        assert!(bad_reply().pull("/image", &mut io::sink(), |_| {}).is_err());
+        assert!(bad_reply().remove("/image").is_err());
+        assert!(bad_reply().run("program", &[], &mut io::sink()).is_err());
+        assert!(bad_reply().run("program", &[""], &mut io::sink()).is_err());
+
+        let mut session = accept_responses(&output, &[]);
+        session.transport_kind = TransportKind::Serial;
+        let path = "/".repeat(console_protocol::MAXIMUM_PATH);
         assert_eq!(
-            session.statistics("/image").unwrap_err().to_string(),
-            "Permission denied: Cannot read this path."
+            session.statistics(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        session.response_timeout = Some(Duration::ZERO);
+        assert_eq!(
+            session.statistics("/image").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
         );
     }
 
@@ -584,18 +614,17 @@ mod tests {
         ] {
             let digest = Sha256::digest(content).into();
             let mut replies = Vec::new();
-            append_frame(
-                &mut replies,
-                Message::Welcome {
-                    version: VERSION,
-                    privileged: true,
-                    maximum_data: advertised,
-                    services: Services {
-                        file_transfer: true,
-                        debugging: false,
-                    },
+            let welcome = Message::Welcome {
+                version: VERSION,
+                privileged: true,
+                maximum_data: advertised,
+                services: Services {
+                    file_transfer: true,
+                    debugging: false,
                 },
-            );
+            };
+            append_frame(&mut replies, welcome);
+            append_frame(&mut replies, welcome);
             for _ in 0..content.len().div_ceil(limit) + 2 {
                 append_frame(&mut replies, Message::Done);
             }
@@ -610,16 +639,12 @@ mod tests {
             )
             .unwrap();
 
-            let mut acknowledged = Vec::new();
+            let size = content.len() as u64;
+            let mut acknowledged = 0;
             session
-                .push(
-                    path,
-                    content.len() as u64,
-                    &mut Cursor::new(content),
-                    |sent| {
-                        acknowledged.push(sent);
-                    },
-                )
+                .push(path, size, &mut Cursor::new(content), |sent| {
+                    acknowledged = sent
+                })
                 .unwrap();
 
             let mut expected = Vec::new();
@@ -636,11 +661,7 @@ mod tests {
             }
             append_frame(&mut expected, Message::WriteEnd { digest });
             assert_eq!(output.into_inner(), expected);
-            assert_eq!(acknowledged.len(), content.len().div_ceil(limit));
-            assert_eq!(
-                acknowledged.last().copied().unwrap_or(0),
-                content.len() as u64
-            );
+            assert_eq!(acknowledged, size);
             if transport == TransportKind::Serial {
                 assert!(
                     expected

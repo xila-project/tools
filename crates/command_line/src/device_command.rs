@@ -93,9 +93,8 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
         .preserve_dtr_on_open()
         .timeout(timeout)
         .open()
+        .and_then(|port| port.clear(serialport::ClearBuffer::Input).map(|()| port))
         .map_err(|error| format!("Cannot open {}: {error}", arguments.port))?;
-    port.clear(serialport::ClearBuffer::Input)
-        .map_err(|error| format!("Cannot clear input on {}: {error}", arguments.port))?;
     let mut session = Session::connect(port, transport_kind, timeout).map_err(|error| {
         if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof) {
             format!("No response from the transfer responder on {}. Log in on the device and start 'transfer serve'.", arguments.port)
@@ -179,5 +178,35 @@ fn progress(action: &str) -> impl FnMut(u64) {
             eprintln!("{action} {bytes} bytes.");
             next = bytes.saturating_add(64 * 1024);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_device_operations_and_rejects_invalid_port_settings() {
+        for (command, parameters) in [
+            ("Push", &["push", "local", "/remote"][..]),
+            ("Pull", &["pull", "/remote", "local"]),
+            ("Stat", &["stat", "/remote"]),
+            ("Run", &["run", "program", "--", "--example"]),
+        ] {
+            let arguments = DeviceCommandLine::from_args(
+                ["--port", "console", "--pseudo-terminal"]
+                    .into_iter()
+                    .chain(parameters.iter().copied()),
+            )
+            .unwrap();
+            assert!(format!("{arguments:?}").contains(command));
+            assert!(arguments.pseudo_terminal);
+        }
+        let incomplete = ["--port", "console", "push"];
+        assert!(DeviceCommandLine::from_args(incomplete.into_iter()).is_err());
+        let arguments = ["--port", "console", "--timeout", "0", "stat", "/remote"];
+        let error =
+            execute(DeviceCommandLine::from_args(arguments.into_iter()).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("greater than zero"));
     }
 }

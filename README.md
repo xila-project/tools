@@ -100,22 +100,16 @@ xila package bundle archive ./Weather.app ./Weather.xpk
 
 ### Running devices
 
-Use `xila device` to copy files or run an executable through the console.
-The device needs firmware built with the `development_transfer` Cargo feature.
+Run Xila firmware built with `development_transfer`. Log in on the console
+and run `sudo transfer enable` once. The setting persists across restarts.
+Start `transfer serve`, then disconnect the terminal without resetting the
+device or logging out. Start the responder again before each host command.
+To recover an interrupted session, reconnect the terminal and press
+Control+C. Run `sudo transfer disable` to turn transfers off.
 
-1. Open a terminal on the device console and log in.
-2. Run `sudo transfer enable` once to enable the responder. The setting
-   persists across restarts. To turn it off, run `sudo transfer disable`.
-3. Run `transfer serve` in the logged-in shell. Disconnect the terminal
-   without logging out or resetting the device. This frees the port for `xila`.
-4. Run one command on the host. Start `transfer serve` again for the next
-   command. If the console stays busy after an interruption, reconnect the
-   terminal and press Control+C.
-
-Set the serial port that your terminal used. The default serial speed is
-115200 bits per second. Use `--baud-rate` to match a different console speed,
-or `--pseudo-terminal` with the path of a pseudo terminal connected to the
-native runtime. Put port options before the subcommand.
+Set `PORT` to the serial port or the pseudo terminal path. Put port options
+before the subcommand. Use `--baud-rate` to override 115200 bits per second
+or `--pseudo-terminal` to allow full frames on a pseudo terminal.
 
 ```sh
 xila device --port "$PORT" push ./example.txt /temporary/example.txt
@@ -126,22 +120,17 @@ xila device --port "$PORT" remove /temporary/example.txt
 xila device --port "$PORT" run package -- list
 ```
 
-Use absolute device paths. For `run`, an executable name also works if the
-executable is in `/applications/executables`. The host shows console output
-and reports a nonzero exit status as an error. The host does not forward
-keyboard input. Console lines longer than 696 bytes can be lost. Use
-`--timeout` to increase the default 10-second wait for a response from the
-device. If a request exceeds the serial frame size, use a
-shorter path or shorter executable arguments.
+Use absolute device paths. For `run`, a name in `/applications/executables`
+also works. It prints console output and reports a nonzero exit status as an
+error. It does not forward keyboard input. Console lines over 696 bytes can
+be lost. Use `--timeout` to change the 10-second response limit.
 
 The session user's file permissions apply. Uploads, removal and execution
-also require root or membership in the `sudo` group. The device verifies
-SHA-256 before it replaces an uploaded file. Downloads verify SHA-256 before
-they create the named local file. An existing local file is never replaced.
-Transfer progress goes to standard error.
+also require root or the `sudo` group. Both transfers verify SHA-256 before
+publishing the destination. Downloads do not overwrite local files.
+Progress goes to standard error. Use shorter paths or arguments when a serial request is too large.
 
-The host command is enabled by the default `device_transfer` Cargo feature
-of `xila-tools`. Build with `--no-default-features` to omit the command.
+Build `xila-tools` with `--no-default-features` to omit `device_transfer`.
 
 ### Crash reports
 
