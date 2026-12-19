@@ -10,8 +10,12 @@ description = "Host sessions for the Xila console protocol"
 [lints]
 workspace = true
 
+[features]
+file_transfer = ["dep:sha2"]
+
 [dependencies]
 console_protocol.workspace = true
+sha2 = { version = "0.11", optional = true }
 
 [lib]
 name = "xila_tools_console"
