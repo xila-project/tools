@@ -683,6 +683,34 @@ mod tests {
         let error = Session::start_on_console(FailingWrite).err().unwrap();
         assert!(!is_no_shell_prompt(&error));
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        // An error with a different inner source is not a missing shell prompt.
+        #[derive(Debug)]
+        struct OtherError;
+        impl fmt::Display for OtherError {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("other error")
+            }
+        }
+        impl std::error::Error for OtherError {}
+        let other = io::Error::other(OtherError);
+        assert!(!is_no_shell_prompt(&other));
+    }
+
+    #[test]
+    fn an_end_of_input_during_the_greeting_reports_a_closed_connection() {
+        let output = RefCell::new(Vec::new());
+        // The shell prompt shows, then the stream ends before the greeting.
+        let input = Cursor::new(b"\r\nroot@xila:/$ \x1b7".to_vec());
+        let error = Session::start_on_console(Transcript {
+            input,
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert!(!is_no_shell_prompt(&error));
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("closed the connection"));
+        assert_eq!(*output.borrow(), b"\rtransfer serve\n");
     }
 
     #[cfg(feature = "file_transfer")]
