@@ -1,5 +1,6 @@
 //! Host sessions for the Xila console protocol on an open byte stream.
 
+use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 #[cfg(feature = "file_transfer")]
 use std::time::{Duration, Instant};
@@ -50,8 +51,8 @@ impl<Transport: Read + Write> Session<Transport> {
     /// Start the responder on an already authenticated shell.
     ///
     /// Send a carriage return, then type the start command only after a shell prompt
-    /// shows. Text before the prompt is ignored. At a login prompt, the line
-    /// feed is one empty answer. After the command, a text line other than a
+    /// shows. Text before the prompt is ignored. At a login prompt, the
+    /// carriage return is one empty answer. After the command, a text line other than a
     /// prompt or the echo reports an error.
     pub fn start_on_console(transport: Transport) -> io::Result<Self> {
         Self::new(transport).start_responder()
@@ -109,6 +110,9 @@ impl<Transport: Read + Write> Session<Transport> {
                     if self.response_timeout.is_some() {
                         continue;
                     }
+                    return Err(no_shell_prompt());
+                }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                     return Err(no_shell_prompt());
                 }
                 Err(error) => return Err(error),
@@ -303,6 +307,12 @@ impl<Transport: Read + Write> Session<Transport> {
                 {
                     continue;
                 }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "The device closed the connection.",
+                    ));
+                }
                 result => result?,
             }
             #[cfg(feature = "file_transfer")]
@@ -391,11 +401,26 @@ impl<Transport: Read + Write> Session<Transport> {
     }
 }
 
+#[derive(Debug)]
+struct NoShellPrompt;
+
+impl fmt::Display for NoShellPrompt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("No shell prompt. Log in on the device console first.")
+    }
+}
+
+impl std::error::Error for NoShellPrompt {}
+
 fn no_shell_prompt() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        "No shell prompt. Log in on the device console first.",
-    )
+    io::Error::other(NoShellPrompt)
+}
+
+/// Returns whether the start failed because no shell prompt showed.
+pub fn is_no_shell_prompt(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<NoShellPrompt>())
 }
 
 fn invalid_data(error: impl ToString) -> io::Error {
@@ -537,11 +562,14 @@ mod tests {
     fn start_on_console_types_nothing_without_a_shell_prompt() {
         for prompt in [b"User name: ".as_slice(), b"Mot de passe : ", b"a$\r\n"] {
             let output = RefCell::new(Vec::new());
-            let result = Session::start_on_console(Transcript {
+            let error = Session::start_on_console(Transcript {
                 input: Cursor::new(prompt.to_vec()),
                 output: &output,
-            });
-            assert!(result.is_err());
+            })
+            .err()
+            .unwrap();
+            assert!(is_no_shell_prompt(&error));
+            assert!(error.to_string().contains("Log in on the device console"));
             assert_eq!(*output.borrow(), b"\r");
         }
     }
@@ -630,6 +658,49 @@ mod tests {
         .unwrap();
         assert!(error.to_string().contains("Log in on the device console"));
         assert_eq!(*output.borrow(), b"\r");
+    }
+
+    #[test]
+    fn an_unplugged_port_during_the_start_is_not_a_missing_shell_prompt() {
+        struct Unplugged;
+
+        impl Read for Unplugged {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+
+        impl Write for Unplugged {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = Session::start_on_console(Unplugged).err().unwrap();
+        assert!(!is_no_shell_prompt(&error));
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!is_no_shell_prompt(&io::Error::other("other error")));
+    }
+
+    #[test]
+    fn an_end_of_input_during_the_greeting_reports_a_closed_connection() {
+        let output = RefCell::new(Vec::new());
+        // The shell prompt shows, then the stream ends before the greeting.
+        let input = Cursor::new(b"\r\nroot@xila:/$ \x1b7".to_vec());
+        let error = Session::start_on_console(Transcript {
+            input,
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert!(!is_no_shell_prompt(&error));
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("closed the connection"));
+        assert_eq!(*output.borrow(), b"\rtransfer serve\n");
     }
 
     #[cfg(feature = "file_transfer")]
@@ -725,7 +796,7 @@ mod tests {
         let error = Session::start_on_console(PollOnce(transcript(), true))
             .err()
             .unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(is_no_shell_prompt(&error));
     }
 
     #[test]
