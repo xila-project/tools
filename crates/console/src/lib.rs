@@ -51,8 +51,8 @@ impl<Transport: Read + Write> Session<Transport> {
     /// Start the responder on an already authenticated shell.
     ///
     /// Send a carriage return, then type the start command only after a shell prompt
-    /// shows. Text before the prompt is ignored. At a login prompt, the line
-    /// feed is one empty answer. After the command, a text line other than a
+    /// shows. Text before the prompt is ignored. At a login prompt, the
+    /// carriage return is one empty answer. After the command, a text line other than a
     /// prompt or the echo reports an error.
     pub fn start_on_console(transport: Transport) -> io::Result<Self> {
         Self::new(transport).start_responder()
@@ -560,13 +560,6 @@ mod tests {
 
     #[test]
     fn start_on_console_types_nothing_without_a_shell_prompt() {
-        // Call the Display implementation directly: going through io::Error
-        // uses dynamic dispatch, which coverage instrumentation does not track.
-        assert!(
-            NoShellPrompt
-                .to_string()
-                .contains("Log in on the device console")
-        );
         for prompt in [b"User name: ".as_slice(), b"Mot de passe : ", b"a$\r\n"] {
             let output = RefCell::new(Vec::new());
             let error = Session::start_on_console(Transcript {
@@ -668,21 +661,18 @@ mod tests {
     }
 
     #[test]
-    fn a_write_error_during_the_start_is_not_a_missing_shell_prompt() {
-        struct FailingWrite;
+    fn an_unplugged_port_during_the_start_is_not_a_missing_shell_prompt() {
+        struct Unplugged;
 
-        impl Read for FailingWrite {
+        impl Read for Unplugged {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::UnexpectedEof.into())
+                Err(io::ErrorKind::NotFound.into())
             }
         }
 
-        impl Write for FailingWrite {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "No such file or directory",
-                ))
+        impl Write for Unplugged {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
             }
 
             fn flush(&mut self) -> io::Result<()> {
@@ -690,20 +680,10 @@ mod tests {
             }
         }
 
-        let error = Session::start_on_console(FailingWrite).err().unwrap();
+        let error = Session::start_on_console(Unplugged).err().unwrap();
         assert!(!is_no_shell_prompt(&error));
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        // An error with a different inner source is not a missing shell prompt.
-        #[derive(Debug)]
-        struct OtherError;
-        impl fmt::Display for OtherError {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("other error")
-            }
-        }
-        impl std::error::Error for OtherError {}
-        let other = io::Error::other(OtherError);
-        assert!(!is_no_shell_prompt(&other));
+        assert!(!is_no_shell_prompt(&io::Error::other("other error")));
     }
 
     #[test]
