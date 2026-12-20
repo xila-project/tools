@@ -560,6 +560,13 @@ mod tests {
 
     #[test]
     fn start_on_console_types_nothing_without_a_shell_prompt() {
+        // Call the Display implementation directly: going through io::Error
+        // uses dynamic dispatch, which coverage instrumentation does not track.
+        assert!(
+            NoShellPrompt
+                .to_string()
+                .contains("Log in on the device console")
+        );
         for prompt in [b"User name: ".as_slice(), b"Mot de passe : ", b"a$\r\n"] {
             let output = RefCell::new(Vec::new());
             let error = Session::start_on_console(Transcript {
