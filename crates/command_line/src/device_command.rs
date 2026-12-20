@@ -188,7 +188,7 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
         .map_err(|error| format!("Cannot open {}: {error}", arguments.port))?;
     let mut session = Session::start_on_console_with_transport(port, transport_kind, timeout)
         .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
+            if console::is_no_shell_prompt(&error) {
                 format!(
                     "No shell prompt on {}. Log in on the device console first.",
                     arguments.port

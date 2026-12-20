@@ -371,6 +371,7 @@ fn a_timeout_after_the_shell_prompt_reports_the_missing_greeting() {
             error.contains("Cannot start the transfer session"),
             "{error}"
         );
+        assert!(error.contains("did not send a response"), "{error}");
         assert!(!error.contains("No shell prompt"), "{error}");
     });
 }

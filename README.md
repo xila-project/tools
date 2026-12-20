@@ -140,9 +140,10 @@ device stops reading, end the `xila` process.
 `xila` keeps DTR and RTS asserted while the port is open. The USB consoles
 send output only while DTR is asserted. An ESP32 board resets when RTS is
 asserted and DTR is not. On Linux and macOS, the kernel asserts both lines
-when the port opens and releases both when it closes, when HUPCL is set (the
-default). On Windows, `xila` asserts DTR before RTS and releases RTS before
-DTR. Reset behaviour depends on the board and its serial driver.
+when the port opens. It releases both lines when the port closes, if HUPCL
+is set. HUPCL is set by default. On Windows, `xila` asserts DTR before RTS
+and releases RTS before DTR. Reset behaviour depends on the board and its
+serial driver.
 
 The session user's file permissions apply. Uploads, removal and execution
 also require root or the `sudo` group. Both transfers verify SHA-256 before

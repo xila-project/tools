@@ -1,5 +1,6 @@
 //! Host sessions for the Xila console protocol on an open byte stream.
 
+use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 #[cfg(feature = "file_transfer")]
 use std::time::{Duration, Instant};
@@ -306,6 +307,12 @@ impl<Transport: Read + Write> Session<Transport> {
                 {
                     continue;
                 }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "The device closed the connection.",
+                    ));
+                }
                 result => result?,
             }
             #[cfg(feature = "file_transfer")]
@@ -394,11 +401,26 @@ impl<Transport: Read + Write> Session<Transport> {
     }
 }
 
+#[derive(Debug)]
+struct NoShellPrompt;
+
+impl fmt::Display for NoShellPrompt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("No shell prompt. Log in on the device console first.")
+    }
+}
+
+impl std::error::Error for NoShellPrompt {}
+
 fn no_shell_prompt() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        "No shell prompt. Log in on the device console first.",
-    )
+    io::Error::other(NoShellPrompt)
+}
+
+/// Returns whether the start failed because no shell prompt showed.
+pub fn is_no_shell_prompt(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<NoShellPrompt>())
 }
 
 fn invalid_data(error: impl ToString) -> io::Error {
@@ -635,6 +657,34 @@ mod tests {
         assert_eq!(*output.borrow(), b"\r");
     }
 
+    #[test]
+    fn a_write_error_during_the_start_is_not_a_missing_shell_prompt() {
+        struct FailingWrite;
+
+        impl Read for FailingWrite {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::UnexpectedEof.into())
+            }
+        }
+
+        impl Write for FailingWrite {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "No such file or directory",
+                ))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = Session::start_on_console(FailingWrite).err().unwrap();
+        assert!(!is_no_shell_prompt(&error));
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
     #[cfg(feature = "file_transfer")]
     #[test]
     fn a_started_session_transfers_files_and_runs_programs() {
@@ -728,7 +778,7 @@ mod tests {
         let error = Session::start_on_console(PollOnce(transcript(), true))
             .err()
             .unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(is_no_shell_prompt(&error));
     }
 
     #[test]

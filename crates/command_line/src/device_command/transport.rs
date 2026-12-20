@@ -50,8 +50,8 @@ impl Port {
         // The USB consoles send output only while DTR is asserted, and an
         // ESP32 resets when RTS is asserted and DTR is not. So keep both
         // asserted. The kernel of Linux and macOS asserts both when it opens
-        // the port, and releases both when it closes the port, when HUPCL is
-        // set (the default).
+        // the port. It releases both when it closes the port, if HUPCL is
+        // set. HUPCL is set by default.
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut inner = serialport::new(path, baud_rate)
             .preserve_dtr_on_open()

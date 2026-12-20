@@ -4,7 +4,7 @@ Host session library for version 2 of the Xila console protocol.
 
 Pass an open byte stream to `Session::accept` when the responder is running.
 For an authenticated shell, `Session::start_on_console` starts the responder
-first. It sends a carriage return, the Enter key, and types `transfer serve`
+first. It sends a carriage return (the Enter key) and types `transfer serve`
 only after a shell prompt that ends with `$ ` shows. At a login prompt, it
 types nothing more and returns an error. The carriage return is one empty answer
 to that prompt. It returns a plain-text shell error if the responder fails to
