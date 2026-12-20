@@ -562,11 +562,14 @@ mod tests {
     fn start_on_console_types_nothing_without_a_shell_prompt() {
         for prompt in [b"User name: ".as_slice(), b"Mot de passe : ", b"a$\r\n"] {
             let output = RefCell::new(Vec::new());
-            let result = Session::start_on_console(Transcript {
+            let error = Session::start_on_console(Transcript {
                 input: Cursor::new(prompt.to_vec()),
                 output: &output,
-            });
-            assert!(result.is_err());
+            })
+            .err()
+            .unwrap();
+            assert!(is_no_shell_prompt(&error));
+            assert!(error.to_string().contains("Log in on the device console"));
             assert_eq!(*output.borrow(), b"\r");
         }
     }
