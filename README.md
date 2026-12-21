@@ -87,7 +87,8 @@ macOS.
 `xila package` is the `xila-package` command line of
 [`package_manager`](https://github.com/xila-project/package_manager), embedded
 from its library. Run `xila package build .` from a Cargo, Make or CMake
-project with package metadata. Add each launcher descriptor under
+project with package metadata. `xila package registry root` writes a
+`root.json` of format 3. Add each launcher descriptor under
 `shortcuts/` and list its path in the build metadata. The builder includes
 each descriptor in the signed file inventory.
 
