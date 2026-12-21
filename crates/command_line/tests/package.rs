@@ -118,3 +118,43 @@ fn version_and_help_succeed() {
     assert!(xila(&["package", "--help"]).status.success());
     assert!(xila(&["package", "build", "--help"]).status.success());
 }
+
+#[test]
+fn registry_roots_have_format_3_without_firmware_commands() {
+    let directory = std::env::temp_dir().join(format!("xila-tools-root-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+    let succeed = |arguments: &[&str]| {
+        let output = xila(arguments);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    for name in ["root", "repository"] {
+        let (seed, public) = (
+            path(&format!("{name}.seed")),
+            path(&format!("{name}.public")),
+        );
+        succeed(&["package", "key", "generate", &seed, &public]);
+    }
+    succeed(&[
+        "package",
+        "registry",
+        "root",
+        &path("root.seed"),
+        "root",
+        &path("repository.public"),
+        "repository",
+        "1",
+        &path("root.json"),
+    ]);
+    let root = fs::read_to_string(directory.join("root.json")).unwrap();
+    assert!(root.contains("\"format_version\":3"), "{root}");
+    assert!(root.contains("\"firmware_keys\":[]"), "{root}");
+    assert!(!xila(&["package", "firmware", "--help"]).status.success());
+    fs::remove_dir_all(directory).unwrap();
+}

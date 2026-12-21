@@ -31,6 +31,8 @@ Packaging, signing, verification, manifest and registry logic belongs to package
 
 New package features land in package_manager and appear in `xila package` at the next relock. Image content changes stay in Platforms.
 
+One exception: Tools does not enable the `firmware-update` Cargo feature of the builder, so `xila package` has no `firmware` commands. Tools names the other default features of the builder in `Cargo.toml`. Add each new one there.
+
 ## References
 
 - `AGENTS.md` section "Dependency direction".
