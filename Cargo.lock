@@ -2165,6 +2165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xila-firmware-manifest"
+version = "0.1.0"
+source = "git+https://github.com/xila-project/package_manager?branch=main#23fc2cf38a05ca45b11ddfc9a2995a0e904553f7"
+dependencies = [
+ "xila-package-verification",
+]
+
+[[package]]
 name = "xila-io-error"
 version = "0.1.0"
 source = "git+https://github.com/xila-project/core?branch=main#168409e979ca22d30910938bbe4523621c9624e2"
@@ -2223,6 +2231,7 @@ dependencies = [
  "sha2",
  "slh-dsa",
  "tempfile",
+ "xila-firmware-manifest",
  "xila-package-bundle",
  "xila-package-manager",
  "xila-package-manifest",
@@ -2246,6 +2255,7 @@ name = "xila-package-manager"
 version = "0.7.0"
 source = "git+https://github.com/xila-project/package_manager?branch=main#23fc2cf38a05ca45b11ddfc9a2995a0e904553f7"
 dependencies = [
+ "xila-firmware-manifest",
  "xila-package-manifest",
  "xila-package-verification",
 ]

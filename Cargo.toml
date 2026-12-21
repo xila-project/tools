@@ -35,11 +35,7 @@ shared = { package = "xila-shared", git = "https://github.com/xila-project/core"
 users = { package = "xila-users", git = "https://github.com/xila-project/core", branch = "main" }
 
 # - package_manager
-# `xila package` does not enable the `firmware-update` default feature: the
-# `xila-package firmware` commands stay in package_manager.
-package_builder = { package = "xila-package-builder", git = "https://github.com/xila-project/package_manager", branch = "main", default-features = false, features = [
-  "trust-anchors",
-] }
+package_builder = { package = "xila-package-builder", git = "https://github.com/xila-project/package_manager", branch = "main" }
 
 # - External crates
 critical-section = { version = "1.2" }

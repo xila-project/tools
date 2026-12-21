@@ -120,7 +120,7 @@ fn version_and_help_succeed() {
 }
 
 #[test]
-fn registry_roots_have_format_3_without_firmware_commands() {
+fn registry_roots_have_format_3() {
     let directory = std::env::temp_dir().join(format!("xila-tools-root-{}", std::process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir(&directory).unwrap();
@@ -155,6 +155,5 @@ fn registry_roots_have_format_3_without_firmware_commands() {
     let root = fs::read_to_string(directory.join("root.json")).unwrap();
     assert!(root.contains("\"format_version\":3"), "{root}");
     assert!(root.contains("\"firmware_keys\":[]"), "{root}");
-    assert!(!xila(&["package", "firmware", "--help"]).status.success());
     fs::remove_dir_all(directory).unwrap();
 }
