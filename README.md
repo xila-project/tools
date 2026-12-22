@@ -158,7 +158,8 @@ Build `xila-tools` with `--no-default-features` to omit `device_transfer`.
 
 Use the ELF file from the exact firmware or native build that produced the
 report. The decoder checks the build identifier before it resolves addresses.
-Use `--allow-mismatch` with `--elf` to proceed when the identifier is missing.
+Use `--allow-mismatch` with `--elf` to proceed when the identifier is missing or
+different.
 
 ```sh
 xila crash decode report.xcr --elf firmware.elf
@@ -176,6 +177,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | `xila-tools-image` (`crates/image`) | Image engine library: profiles, staging, image geometry (MBR or raw, block size), a host file-backed drive and memory manager, LittleFS population and verification |
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
+| `xila-tools-crash` (`crates/crash`) | Verify and symbolize XCR1 crash reports with a matching ELF file |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 
 ## Place in the Xila dependency graph
