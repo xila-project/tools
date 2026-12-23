@@ -5,6 +5,10 @@ The Xila developer command line.
 The default `device_transfer` Cargo feature enables `xila device`.
 See [Running devices](../../README.md#running-devices).
 
+The default `firmware_update` Cargo feature enables `xila firmware` and
+`xila package firmware`.
+See [Firmware updates](../../README.md#firmware-updates).
+
 ## Design decisions
 
 - [0001. Keep one xila command line with engines in library crates](../../documentation/decisions/0001-one-command-line-with-library-engines.md)

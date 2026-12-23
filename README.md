@@ -25,6 +25,7 @@ cargo install --locked --git https://github.com/xila-project/tools xila-tools
 xila --help
 xila image build --help
 xila package --help
+xila firmware --help
 xila device --help
 ```
 
@@ -99,6 +100,36 @@ xila package bundle build ./weather ./Weather.app
 xila package bundle archive ./Weather.app ./Weather.xpk
 ```
 
+### Firmware updates
+
+`xila firmware` creates, signs, verifies and inspects firmware update files
+(`.xfu`). It is the `firmware` command of
+[`package_manager`](https://github.com/xila-project/package_manager), embedded
+from its library, so `xila package firmware` runs the same code. The commands
+do not use the network, so the firmware signing key can stay offline.
+
+`--partition-table` takes the binary partition table of the board, as
+`nanoflash layout write` creates it. The update file holds its SHA-256, and
+`verify` refuses an update for another partition table. `--signing-key` takes
+the path of an Ed25519 seed file from `xila package key generate`. The root
+lists its public key when `xila package registry root` gets
+`--firmware-keys <DIRECTORY>`. The commands do not replace an existing file.
+
+```sh
+xila firmware create application.bin unsigned.xfu \
+  --board wt32-sc01-plus --partition-table partition-table.bin \
+  --xila-version 0.1.3 --security-version 1
+xila firmware sign unsigned.xfu signed.xfu --signing-key firmware.seed
+xila firmware inspect signed.xfu
+xila firmware verify signed.xfu \
+  --root root.json --root-public-key root.pub --minimum-root-version 1 \
+  --board wt32-sc01-plus --partition-table partition-table.bin \
+  --minimum-security-version 1 --slot-size 6291456 --output verified.bin
+```
+
+Build `xila-tools` without the default `firmware_update` Cargo feature to omit
+these commands.
+
 ### Running devices
 
 Run Xila firmware built with `development_transfer`. Log in on the console
@@ -152,7 +183,8 @@ publishing the destination. Downloads do not overwrite local files.
 Progress goes to standard error. Use shorter paths or arguments when a
 serial request is too large.
 
-Build `xila-tools` with `--no-default-features` to omit `device_transfer`.
+Build `xila-tools` without the default `device_transfer` Cargo feature to omit
+these commands.
 
 ### Crash reports
 

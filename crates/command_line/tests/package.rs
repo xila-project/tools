@@ -117,6 +117,7 @@ fn version_and_help_succeed() {
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("xila "));
     assert!(xila(&["package", "--help"]).status.success());
     assert!(xila(&["package", "build", "--help"]).status.success());
+    assert!(xila(&["package", "anchors", "--help"]).status.success());
 }
 
 #[test]
