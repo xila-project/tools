@@ -6,7 +6,7 @@
 //! - `xila package`: the `xila-package` command line of `package_manager`,
 //!   embedded from its library so that both run exactly the same code.
 //! - `xila firmware`: offline firmware update file creation, signing,
-//!   verification and inspection from `package_manager` (`firmware-update`
+//!   verification and inspection from `package_manager` (`firmware_update`
 //!   feature, enabled by default).
 //!
 //! [`run`] parses and runs raw arguments; [`execute`] runs a parsed
@@ -40,7 +40,7 @@ pub enum Command<'a> {
     /// Decode Xila crash reports.
     Crash(crash_command::CrashCommandLine<'a>),
     /// Create, sign, verify and inspect signed firmware update files.
-    #[cfg(feature = "firmware-update")]
+    #[cfg(feature = "firmware_update")]
     Firmware(package_builder::firmware::FirmwareCommand<'a>),
     /// Copy files and run programs on a connected device.
     #[cfg(feature = "device_transfer")]
@@ -153,7 +153,7 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             command: ImageCommand::Build(arguments),
         }) => build_image(&arguments),
         Command::Package(command_line) => package_builder::execute(command_line),
-        #[cfg(feature = "firmware-update")]
+        #[cfg(feature = "firmware_update")]
         Command::Firmware(command_line) => package_builder::firmware::execute(command_line),
         Command::Crash(command_line) => crash_command::execute(command_line),
         #[cfg(feature = "device_transfer")]
@@ -334,7 +334,7 @@ mod tests {
         assert!(run(["package", "registry", "--help"].into_iter()).is_ok());
     }
 
-    #[cfg(feature = "firmware-update")]
+    #[cfg(feature = "firmware_update")]
     #[test]
     fn firmware_subcommands_are_embedded() {
         let command_line = parse(&["firmware", "inspect", "update.xfu"]);
