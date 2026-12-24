@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::fs::PermissionsExt},
     process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
@@ -148,6 +148,8 @@ fn the_command_line_uses_the_console_protocol() {
     let downloaded = scratch.path().join("download");
     let contents: Vec<_> = (0..1190).map(|value| value as u8).collect();
     fs::write(&local, &contents).unwrap();
+    // The set-user-identifier bit must not reach the device.
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o4750)).unwrap();
 
     let (mut responder, _terminal, port) = pseudo_terminal();
     thread::scope(|scope| {
@@ -157,6 +159,7 @@ fn the_command_line_uses_the_console_protocol() {
             responder.expect(Message::WriteBegin {
                 path: REMOTE,
                 size: content.len() as u64,
+                mode: Some(0o750),
             });
             responder.send(Message::Done);
             for chunk in content.chunks(MAXIMUM_DATA) {
@@ -213,6 +216,18 @@ fn the_command_line_uses_the_console_protocol() {
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Done);
             responder.end();
+
+            responder.greet();
+            responder.expect(Message::WriteBegin {
+                path: REMOTE,
+                size: content.len() as u64,
+                mode: Some(0o600),
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::Failed,
+                text: "Stop after the request.",
+            });
+            responder.interrupt();
             responder
         });
 
@@ -238,6 +253,11 @@ fn the_command_line_uses_the_console_protocol() {
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("exited with status 7"));
         successful(device(&port, &["remove", REMOTE]));
+        let source = local.to_str().unwrap();
+        failed(
+            device(&port, &["push", "--mode", "600", source, REMOTE]),
+            "Stop after the request.",
+        );
         worker.join().unwrap();
     });
 }
@@ -340,6 +360,13 @@ fn the_command_line_reports_session_errors() {
         });
         let stat = ["metadata", REMOTE];
         let push = ["push", scratch.path().to_str().unwrap(), REMOTE];
+        for mode in ["8", "1000", "rwx", ""] {
+            let push = ["push", "--mode", mode, "missing", REMOTE];
+            failed(
+                device(missing.to_str().unwrap(), &push),
+                "octal number from 0 to 777",
+            );
+        }
         failed(
             device(missing.to_str().unwrap(), &push),
             "must be a regular file",
@@ -347,7 +374,10 @@ fn the_command_line_reports_session_errors() {
         let unreachable_destination = missing.join("download");
         let pull = ["pull", REMOTE, unreachable_destination.to_str().unwrap()];
         failed(device(&port, &pull), "No such file or directory");
-        failed(device(&port, &stat), "Cannot start the transfer session");
+        failed(
+            device(&port, &stat),
+            "The device is older. Update the firmware of the device.",
+        );
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
         failed(device(&port, &stat), "The device transfer timed out");
         worker.join().unwrap();
@@ -411,6 +441,7 @@ fn control_c_discards_an_incomplete_transfer() {
 
     let data = [42; MAXIMUM_DATA * 2];
     fs::write(&local, data).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o640)).unwrap();
     let child = device_command(&port, &["push", local.to_str().unwrap(), REMOTE])
         .stderr(Stdio::piped())
         .spawn()
@@ -419,6 +450,7 @@ fn control_c_discards_an_incomplete_transfer() {
     responder.expect(Message::WriteBegin {
         path: REMOTE,
         size: data.len() as u64,
+        mode: Some(0o640),
     });
     responder.send(Message::Done);
     responder.expect(Message::WriteData {

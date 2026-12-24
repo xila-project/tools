@@ -12,3 +12,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0006 | Build raw LittleFS images with a chosen block size for flash partitions | Accepted | 2026-11-22 |
 | 0007 | Expose the host block device driver as a library crate | Accepted | 2026-11-28 |
 | 0008 | Add the files of a directory to a seeded image | Accepted | 2026-12-24 |
+| 0009 | Send the local file mode in `xila device push` | Accepted | 2026-12-24 |

@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Write},
     path::Path,
     time::Duration,
@@ -38,6 +38,10 @@ pub struct DeviceCommandLine<'a> {
 pub enum DeviceCommand<'a> {
     /// Copy a local file to the device.
     Push {
+        /// Octal permission bits of the device file. The default is the bits of
+        /// SOURCE on Unix. Windows files have none, and the device selects them.
+        #[arg(long, value_name = "MODE")]
+        mode: Option<&'a str>,
         #[arg(value_name = "SOURCE")]
         source: &'a str,
         #[arg(value_name = "DESTINATION")]
@@ -77,7 +81,7 @@ pub enum DeviceCommand<'a> {
 }
 
 enum PreparedCommand<'a> {
-    Push(&'a str, File, u64),
+    Push(&'a str, File, u64, Option<u16>),
     Pull(&'a str, &'a str, tempfile::NamedTempFile),
     List(&'a str),
     Metadata(&'a str),
@@ -89,9 +93,11 @@ impl<'a> PreparedCommand<'a> {
     fn prepare(command: DeviceCommand<'a>) -> io::Result<Self> {
         Ok(match command {
             DeviceCommand::Push {
+                mode,
                 source,
                 destination,
             } => {
+                let mode = mode.map(parse_mode).transpose()?;
                 let mut options = File::options();
                 options.read(true);
                 #[cfg(unix)]
@@ -107,7 +113,8 @@ impl<'a> PreparedCommand<'a> {
                         "The local source must be a regular file.",
                     ));
                 }
-                Self::Push(destination, input, metadata.len())
+                let mode = mode.or_else(|| permission_bits(&metadata));
+                Self::Push(destination, input, metadata.len(), mode)
             }
             DeviceCommand::Pull {
                 source,
@@ -140,9 +147,12 @@ impl<'a> PreparedCommand<'a> {
     fn execute(self, session: &mut DeviceSession, cancellation: Cancellation) -> io::Result<i32> {
         let mut output = io::stdout().lock();
         match self {
-            Self::Push(remote, mut input, size) => {
-                eprintln!("Uploading {size} bytes.");
-                session.push(remote, size, &mut input, progress("Sent"))?;
+            Self::Push(remote, mut input, size, mode) => {
+                match mode {
+                    Some(mode) => eprintln!("Uploading {size} bytes with mode {mode:03o}."),
+                    None => eprintln!("Uploading {size} bytes."),
+                }
+                session.push(remote, size, mode, &mut input, progress("Sent"))?;
                 eprintln!("Uploaded and verified {size} bytes.");
             }
             Self::Pull(remote, local, mut file) => {
@@ -170,6 +180,30 @@ impl<'a> PreparedCommand<'a> {
         }
         Ok(0)
     }
+}
+
+fn parse_mode(text: &str) -> io::Result<u16> {
+    u16::from_str_radix(text, 8)
+        .ok()
+        .filter(|mode| *mode <= 0o777)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The mode must be an octal number from 0 to 777.",
+            )
+        })
+}
+
+/// The read, write and execute bits of a local file.
+#[cfg(unix)]
+fn permission_bits(metadata: &Metadata) -> Option<u16> {
+    use std::os::unix::fs::PermissionsExt;
+    Some((metadata.permissions().mode() & 0o777) as u16)
+}
+
+#[cfg(not(unix))]
+fn permission_bits(_: &Metadata) -> Option<u16> {
+    None
 }
 
 pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
@@ -242,6 +276,7 @@ mod tests {
     fn parses_device_operations_and_rejects_invalid_port_settings() {
         for (command, parameters) in [
             ("Push", &["push", "local", "/remote"][..]),
+            ("Push", &["push", "--mode", "755", "local", "/remote"]),
             ("Pull", &["pull", "/remote", "local"]),
             ("Metadata", &["metadata", "/remote"]),
             ("Run", &["run", "program", "--", "--example"]),
