@@ -56,6 +56,11 @@ xila image build native.img 16777216 \
   --shortcuts profiles/native-shortcuts.txt \
   --shortcuts-directory shortcuts \
   --repositories-directory repositories
+# The same profile, plus the files of a directory (your own package, for example).
+xila image build custom.img 16777216 \
+  --profile profiles/native.txt \
+  --bundles-directory bundles \
+  --root ./additions
 # LittleFS for a flash partition of 3312 blocks of 4096 bytes, without an MBR.
 xila image build storage.img 13565952 --layout raw --block-size 4096 --root ./root
 ```
@@ -70,6 +75,7 @@ A profile is data, kept by its owner (Platforms keeps its profiles in
 | `--shortcuts <FILE>` | Native applications whose shortcuts are seeded, one per line. |
 | `--shortcuts-directory <DIRECTORY>` | `<name>.json` for each listed shortcut, written to `/configuration/shared/applications/shortcuts/`. |
 | `--repositories-directory <DIRECTORY>` | `*.json` package repositories, written to `/configuration/system/packages/repositories/`. |
+| `--root <DIRECTORY>` | Optional directory whose entries are added to the seeded image; it maps to `/`. Directories merge. A file that the profile already has is refused: the build fails and creates no image. Added entries get the same ownership and modes as seeded ones. |
 
 Sizes must be multiples of the block size. MBR images must accommodate the MBR
 and LittleFS (at least 1049600 bytes; populated images need more); raw images

@@ -1,9 +1,12 @@
 //! Seed profiles: the guest application bundles, native application shortcuts
 //! and package repositories of an image.
 
-use crate::Result;
+use crate::{
+    Result,
+    source::{Directory, Entry},
+};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -184,7 +187,11 @@ impl Staging {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            match fs::create_dir(&path) {
+            let mut builder = fs::DirBuilder::new();
+            // Added files can be private: hide them from other host users.
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
@@ -196,12 +203,48 @@ impl Staging {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Add the entries of `directory` to the staged contents. Directories
+    /// that exist on both sides are merged. Any other entry that exists on
+    /// both sides is refused, so that no seeded file changes.
+    pub fn add_directory(&self, directory: &Path) -> Result<()> {
+        merge(&Directory::open(directory)?, &self.0, "")
+    }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Copy `source` into `destination`, which is `parent` in the image.
+fn merge(source: &Directory, destination: &Path, parent: &str) -> Result<()> {
+    for name in source.names()? {
+        let path = format!("{parent}/{name}");
+        let target = destination.join(&name);
+        let refuse = |error: io::Error| match error.kind() {
+            io::ErrorKind::AlreadyExists => {
+                format!("cannot add {path}: the profile already has this entry").into()
+            }
+            _ => Box::<dyn std::error::Error>::from(error),
+        };
+        match source.open_child(&name)? {
+            Entry::Directory(directory) => {
+                if !target.is_dir() {
+                    fs::create_dir(&target).map_err(refuse)?;
+                }
+                merge(&directory, &target, &path)?;
+            }
+            Entry::File(mut file) => {
+                io::copy(
+                    &mut file,
+                    &mut fs::File::create_new(&target).map_err(refuse)?,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Copy a verified bundle directory, rejecting anything but regular files and
@@ -412,6 +455,62 @@ mod tests {
         missing.applications.push("clock".into());
         let error = stage(&missing, &root.join("bundles")).unwrap_err();
         assert!(error.to_string().contains("missing bundle dev.xila.clock"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_added_directory_merges_and_never_replaces() {
+        let root = temporary("add");
+        let staging = stage(&Profile::default(), &root).unwrap();
+        let added = root.join("added");
+        fs::create_dir_all(added.join("data/shared")).unwrap();
+        fs::write(added.join("data/shared/notes"), b"notes").unwrap();
+        staging.add_directory(&added).unwrap();
+        assert_eq!(
+            fs::read(staging.path().join("data/shared/notes")).unwrap(),
+            b"notes"
+        );
+
+        // A file on a file, a file on a directory, a directory on a file.
+        for (name, file, expected) in [
+            (
+                "file",
+                "system/accounts/.seed-pending",
+                "/system/accounts/.seed-pending",
+            ),
+            (
+                "on-directory",
+                "applications/bundles",
+                "/applications/bundles",
+            ),
+            (
+                "directory",
+                "system/accounts/.seed-pending/x",
+                "/system/accounts/.seed-pending",
+            ),
+        ] {
+            let conflict = root.join(name);
+            fs::create_dir_all(conflict.join(file).parent().unwrap()).unwrap();
+            fs::write(conflict.join(file), b"other").unwrap();
+            let error = staging.add_directory(&conflict).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("cannot add {expected}:")),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            fs::read(
+                staging
+                    .path()
+                    .join(&authentication::seed::SEED_PENDING_PATH[1..])
+            )
+            .unwrap(),
+            authentication::seed::SEED_PENDING_CONTENT
+        );
+
+        std::os::unix::fs::symlink("/etc/passwd", added.join("link")).unwrap();
+        assert!(staging.add_directory(&added).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

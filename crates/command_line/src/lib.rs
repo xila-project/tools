@@ -87,9 +87,10 @@ impl Layout {
 ///
 /// Without `--root` or `--profile`, the image is empty. With `--profile`, the
 /// image is seeded with Xila's directory layout, the listed application
-/// bundles, shortcuts and package repositories. With `--layout raw`, the image
-/// holds LittleFS only, to be written to a flash partition: its size must be
-/// the partition size and its block size the flash erase size.
+/// bundles, shortcuts and package repositories. With both, the entries of the
+/// `--root` directory are added to the seeded layout. With `--layout raw`, the
+/// image holds LittleFS only, to be written to a flash partition: its size
+/// must be the partition size and its block size the flash erase size.
 #[derive(Debug, GetArgs)]
 pub struct BuildArguments<'a> {
     /// New image file; an existing file is never replaced.
@@ -104,8 +105,8 @@ pub struct BuildArguments<'a> {
     /// Block size in bytes: 512 for MBR images; for raw images, a power of two from 512 to 65536 (default 4096).
     #[arg(long, value_name = "BYTES")]
     block_size: Option<u32>,
-    /// Import this directory; host ownership and timestamps are ignored.
-    #[arg(long, value_name = "DIRECTORY", conflicts_with = "profile")]
+    /// Import this directory, also on top of `--profile` (which refuses to replace a seeded file); host ownership and timestamps are ignored.
+    #[arg(long, value_name = "DIRECTORY")]
     root: Option<&'a str>,
     /// Seed the guest applications listed in this file, one per line.
     #[arg(long, value_name = "FILE", requires = "bundles_directory")]
@@ -191,6 +192,9 @@ fn build_image(arguments: &BuildArguments<'_>) -> Result<()> {
                 .bundles_directory
                 .ok_or("--profile requires --bundles-directory")?;
             let staging = image::stage(&profile, Path::new(bundles_directory))?;
+            if let Some(root) = arguments.root {
+                staging.add_directory(Path::new(root))?;
+            }
             println!(
                 "Prepared {} bundle: {}",
                 profile.name,
@@ -295,17 +299,6 @@ mod tests {
         for invalid in [
             &["image", "build", "a.img", "--profile", "native.txt"][..],
             &["image", "build", "a.img", "--bundles-directory", "bundles"],
-            &[
-                "image",
-                "build",
-                "a.img",
-                "--root",
-                "root",
-                "--profile",
-                "native.txt",
-                "--bundles-directory",
-                "bundles",
-            ],
             &[
                 "image",
                 "build",
