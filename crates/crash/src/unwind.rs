@@ -67,7 +67,10 @@ pub fn frames(record: &Record<'_>, data: &[u8], endian: RunTimeEndian) -> crate:
             _ => None,
         };
         let return_register = entry.cie().return_address_register();
-        let Some(return_address) = resolve(return_register, row.register(return_register)) else {
+        let Some(return_rule) = row.register(return_register) else {
+            break;
+        };
+        let Some(return_address) = resolve(return_register, return_rule) else {
             break;
         };
         let next = caller_instruction(header.architecture, return_address);
@@ -257,6 +260,7 @@ mod tests {
             (&[0x12, 2, 1, 0x81, 1], &[]),               // The CFA points below SP.
             (&[0x0f, 1, 0x30, 0x81, 1], &[]),            // The CFA uses an expression.
             (&[0x0c, 2, 4, 0x81, 2], &[]),               // The return address is outside the stack.
+            (&[0x0c, 2, 4, 0x07, 1], &[]),               // The return register is undefined.
             (&[0x0c, 2, 4], &[]),                        // The return rule is absent.
         ] {
             let section = frame_section(4, endian, 1, rules);

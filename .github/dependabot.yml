@@ -14,6 +14,11 @@ updates:
       - "dependencies"
       - "rust"
     groups:
+      # The crash decoder passes gimli types to addr2line.
+      cargo-addr2line-and-gimli:
+        patterns:
+          - "addr2line"
+          - "gimli"
       cargo-minor-and-patch:
         patterns:
           - "*"
