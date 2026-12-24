@@ -74,13 +74,13 @@ impl Fixture {
         name: &str,
         profile: &str,
         bundles: &Path,
-        geometry: &[&str],
+        extra: &[&str],
     ) -> Output {
         let data = self.0.join("profile");
         self.xila()
             .args(["image", "build"])
             .arg(self.0.join(name))
-            .args(geometry)
+            .args(extra)
             .arg("--profile")
             .arg(data.join(format!("profiles/{profile}.txt")))
             .arg("--bundles-directory")
@@ -396,4 +396,59 @@ fn invalid_geometries_create_no_image() {
         assert!(!output.status.success(), "{geometry:?}");
         assert!(!fixture.0.join("invalid.img").exists());
     }
+}
+
+#[test]
+fn a_root_directory_is_added_to_a_profile_in_both_layouts() {
+    let fixture = Fixture::new();
+    let bundles = fixture.0.join("bundles");
+    for application in [
+        "calculator",
+        "clock",
+        "digits",
+        "pixel_painter",
+        "synth",
+        "text_editor",
+    ] {
+        write_bundle(&bundles, application);
+    }
+    let root = fixture.0.join("root");
+    fs::create_dir_all(root.join("applications/bundles/example.community.app")).unwrap();
+    fs::write(
+        root.join("applications/bundles/example.community.app/application.wasm"),
+        b"community application",
+    )
+    .unwrap();
+    let root = root.to_str().unwrap();
+
+    for extra in [
+        &["4194304", "--root", root][..],
+        &[FLASH_PARTITION_SIZE, "--layout", "raw", "--root", root],
+    ] {
+        let name = format!("{}.img", extra[0]);
+        let output = fixture.build_profile_with(&name, "browser", &bundles, extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let image = fs::read(fixture.0.join(name)).unwrap();
+        for content in [
+            &b"community application"[..],
+            b"guest fixture for digits",
+            b"xila-seed-v1\n",
+        ] {
+            assert!(image.windows(content.len()).any(|bytes| bytes == content));
+        }
+    }
+
+    // The smallest MBR image cannot hold the result: no output stays.
+    let output = fixture.build_profile_with(
+        "small.img",
+        "browser",
+        &bundles,
+        &["1049600", "--root", root],
+    );
+    assert!(!output.status.success());
+    assert!(!fixture.0.join("small.img").exists());
 }
