@@ -159,8 +159,9 @@ pub fn decode(
                     column: location.as_ref().and_then(|location| location.column),
                 });
             }
+            // Keep the preceding symbol for addresses in the gap between functions.
             if locations.iter().all(|location| location.function.is_none())
-                && let Some(symbol) = symbols.get(address)
+                && let Some(symbol) = symbols.before(address)
             {
                 let function = Some(demangle(symbol.name()));
                 if let Some(location) = locations.last_mut() {
@@ -216,6 +217,47 @@ mod tests {
     use super::*;
     use object::ObjectSymbol as _;
     use xila_crash::{Architecture, Header, Limits, RecordKind, Writer};
+
+    #[test]
+    fn resolves_addresses_between_elf_symbols_without_debug_information() {
+        let mut elf = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::X86_64,
+            object::Endianness::Little,
+        );
+        let text = elf.section_id(object::write::StandardSection::Text);
+        elf.append_section_data(text, &[0; 48], 1);
+        for (name, value) in [("first", 16), ("second", 32)] {
+            elf.add_symbol(object::write::Symbol {
+                name: name.as_bytes().to_vec(),
+                value,
+                size: 8,
+                kind: object::SymbolKind::Text,
+                scope: object::SymbolScope::Linkage,
+                weak: false,
+                section: object::write::SymbolSection::Section(text),
+                flags: object::SymbolFlags::None,
+            });
+        }
+
+        let header = Header {
+            program_counter: 20, // Inside the first symbol.
+            link_register: 28,   // In the gap before the second symbol.
+            ..Header::new(RecordKind::KernelPanic, Architecture::NativeX86_64)
+        };
+        let mut slot = [0; 512];
+        let mut writer = Writer::new(&mut slot, &header, Limits::NATIVE).unwrap();
+        writer.push_frame(32);
+        let bytes = writer.finish(format_args!("panic"), &[], |_| Some(0));
+        let record = Record::read(bytes).unwrap();
+        let decoded = decode(&record, &elf.write().unwrap(), true, false).unwrap();
+        let functions: Vec<_> = decoded
+            .addresses
+            .iter()
+            .map(|address| address.locations.first()?.function.as_deref())
+            .collect();
+        assert_eq!(functions, [Some("first"), Some("first"), Some("second")]);
+    }
 
     #[test]
     fn verifies_elf_hash_and_decodes_both_report_encodings() {
