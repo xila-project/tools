@@ -224,12 +224,7 @@ fn merge(source: &Directory, destination: &Path, parent: &str) -> Result<()> {
     for name in source.names()? {
         let path = format!("{parent}/{name}");
         let target = destination.join(&name);
-        let refuse = |error: io::Error| match error.kind() {
-            io::ErrorKind::AlreadyExists => {
-                format!("cannot add {path}: the profile already has this entry").into()
-            }
-            _ => Box::<dyn std::error::Error>::from(error),
-        };
+        let refuse = |error: io::Error| format!("cannot add {path}: {error}");
         match source.open_child(&name)? {
             Entry::Directory(directory) => {
                 if !target.is_dir() {
@@ -238,10 +233,8 @@ fn merge(source: &Directory, destination: &Path, parent: &str) -> Result<()> {
                 merge(&directory, &target, &path)?;
             }
             Entry::File(mut file) => {
-                io::copy(
-                    &mut file,
-                    &mut fs::File::create_new(&target).map_err(refuse)?,
-                )?;
+                let mut output = fs::File::create_new(&target).map_err(refuse)?;
+                io::copy(&mut file, &mut output)?;
             }
         }
     }
