@@ -56,7 +56,7 @@ path = "src/main.rs"
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 console_protocol = { workspace = true }
 base64 = "0.23"
-object = { version = "0.37", default-features = false, features = [
+object = { version = "0.41", default-features = false, features = [
   "elf",
   "read_core",
 ] }
