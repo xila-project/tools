@@ -5,6 +5,9 @@ The Xila developer command line.
 The default `device_transfer` Cargo feature enables `xila device`.
 See [Running devices](../../README.md#running-devices).
 
+`xila device push` gives a new device file the permission bits of the local
+file. An existing device file keeps its bits, unless `--mode` gives other bits.
+
 The default `firmware_update` Cargo feature enables `xila firmware` and
 `xila package firmware`.
 See [Firmware updates](../../README.md#firmware-updates).

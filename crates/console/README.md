@@ -32,5 +32,7 @@ Use `Session::start_on_console_with_transport` to start the responder with
 an idle timeout and explicit transport limits. During program execution,
 console output also counts as activity. Serial framing is the default.
 
-See [decision record 0009](../../documentation/decisions/0009-send-the-local-file-mode-in-device-push.md)
-for the file mode of `push`.
+A replaced file keeps its bits when `Session::push` gets no mode. `xila device
+push` therefore asks `Session::statistics` first. It sends the bits of the local
+file only for a new destination, unless `--mode` gives bits. See
+[decision record 0009](../../documentation/decisions/0009-send-the-local-file-mode-in-device-push.md).

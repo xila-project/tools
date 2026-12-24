@@ -33,7 +33,9 @@ pub struct FileStatistics {
 /// A session with one request in progress at any given time.
 ///
 /// The caller configures timeouts for the transport. If a method fails, close
-/// the transport or start a fresh session before sending another request.
+/// the transport or start a fresh session before sending another request. One
+/// failure is an exception: after [`Session::statistics`] reports
+/// [`io::ErrorKind::NotFound`], the session accepts the next request.
 pub struct Session<Transport> {
     transport: BufReader<Transport>,
     decoder: LineDecoder,

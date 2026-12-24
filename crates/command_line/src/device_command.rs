@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use console::{Session, TransportKind};
+use console::{EntryKind, Session, TransportKind};
 use getargs_derive::{GetArgs, Subcommand};
 
 use crate::Result;
@@ -37,9 +37,14 @@ pub struct DeviceCommandLine<'a> {
 #[derive(Debug, Subcommand)]
 pub enum DeviceCommand<'a> {
     /// Copy a local file to the device.
+    ///
+    /// A new device file gets the permission bits of SOURCE. An existing device
+    /// file keeps its bits. Use `--mode` to set other bits.
     Push {
-        /// Octal permission bits of the device file. The default is the bits of
-        /// SOURCE on Unix. Windows files have none, and the device selects them.
+        /// Octal permission bits of the device file, also when it exists.
+        /// Without this option, a new file gets the bits of SOURCE and an
+        /// existing file keeps its bits. Windows files have no such bits, and
+        /// the device selects the bits of a new file.
         #[arg(long, value_name = "MODE")]
         mode: Option<&'a str>,
         #[arg(value_name = "SOURCE")]
@@ -81,7 +86,8 @@ pub enum DeviceCommand<'a> {
 }
 
 enum PreparedCommand<'a> {
-    Push(&'a str, File, u64, Option<u16>),
+    /// Destination, input, size, bits of `--mode` and bits of the source.
+    Push(&'a str, File, u64, Option<u16>, Option<u16>),
     Pull(&'a str, &'a str, tempfile::NamedTempFile),
     List(&'a str),
     Metadata(&'a str),
@@ -113,8 +119,13 @@ impl<'a> PreparedCommand<'a> {
                         "The local source must be a regular file.",
                     ));
                 }
-                let mode = mode.or_else(|| permission_bits(&metadata));
-                Self::Push(destination, input, metadata.len(), mode)
+                Self::Push(
+                    destination,
+                    input,
+                    metadata.len(),
+                    mode,
+                    permission_bits(&metadata),
+                )
             }
             DeviceCommand::Pull {
                 source,
@@ -147,7 +158,16 @@ impl<'a> PreparedCommand<'a> {
     fn execute(self, session: &mut DeviceSession, cancellation: Cancellation) -> io::Result<i32> {
         let mut output = io::stdout().lock();
         match self {
-            Self::Push(remote, mut input, size, mode) => {
+            Self::Push(remote, mut input, size, given, source) => {
+                // The device keeps the bits of a file that it replaces when the
+                // request has no mode.
+                let mode = match given {
+                    Some(mode) => Some(mode),
+                    None => match source {
+                        Some(mode) if !is_file(session, remote)? => Some(mode),
+                        _ => None,
+                    },
+                };
                 match mode {
                     Some(mode) => eprintln!("Uploading {size} bytes with mode {mode:03o}."),
                     None => eprintln!("Uploading {size} bytes."),
@@ -179,6 +199,16 @@ impl<'a> PreparedCommand<'a> {
             }
         }
         Ok(0)
+    }
+}
+
+/// Whether `remote` is a file on the device. The session stays usable when
+/// nothing has this path.
+fn is_file(session: &mut DeviceSession, remote: &str) -> io::Result<bool> {
+    match session.statistics(remote) {
+        Ok(statistics) => Ok(statistics.kind == EntryKind::File),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

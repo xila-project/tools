@@ -87,6 +87,15 @@ impl Responder {
         });
     }
 
+    /// `push` asks about its destination, and nothing has this path.
+    fn expect_missing(&mut self) {
+        self.expect(Message::Statistics { path: REMOTE });
+        self.send(Message::Failure {
+            code: FailureCode::NotFound,
+            text: "No such file or directory.",
+        });
+    }
+
     fn end(&mut self) {
         self.expect(Message::End);
         self.send(Message::Done);
@@ -156,6 +165,7 @@ fn the_command_line_uses_the_console_protocol() {
         let content = &contents;
         let worker = scope.spawn(move || {
             responder.greet();
+            responder.expect_missing();
             responder.expect(Message::WriteBegin {
                 path: REMOTE,
                 size: content.len() as u64,
@@ -228,6 +238,26 @@ fn the_command_line_uses_the_console_protocol() {
                 text: "Stop after the request.",
             });
             responder.interrupt();
+
+            // An existing file keeps its bits, also after a pull.
+            for _ in 0..2 {
+                responder.greet();
+                responder.expect(Message::Statistics { path: REMOTE });
+                responder.send(Message::FileStatistics {
+                    kind: EntryKind::File,
+                    size: content.len() as u64,
+                });
+                responder.expect(Message::WriteBegin {
+                    path: REMOTE,
+                    size: content.len() as u64,
+                    mode: None,
+                });
+                responder.send(Message::Failure {
+                    code: FailureCode::Failed,
+                    text: "Stop after the request.",
+                });
+                responder.interrupt();
+            }
             responder
         });
 
@@ -258,6 +288,15 @@ fn the_command_line_uses_the_console_protocol() {
             device(&port, &["push", "--mode", "600", source, REMOTE]),
             "Stop after the request.",
         );
+        // The pulled file has mode 600. It must not reach the existing file.
+        let pulled = fs::metadata(&downloaded).unwrap().permissions().mode();
+        assert_eq!(pulled & 0o777, 0o600);
+        for source in [source, downloaded.to_str().unwrap()] {
+            failed(
+                device(&port, &["push", source, REMOTE]),
+                "Stop after the request.",
+            );
+        }
         worker.join().unwrap();
     });
 }
@@ -447,6 +486,7 @@ fn control_c_discards_an_incomplete_transfer() {
         .spawn()
         .unwrap();
     responder.greet();
+    responder.expect_missing();
     responder.expect(Message::WriteBegin {
         path: REMOTE,
         size: data.len() as u64,
