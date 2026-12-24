@@ -41,6 +41,8 @@ pub struct Session<Transport> {
     services: Services,
     privileged: bool,
     maximum_data: u16,
+    /// The last text line after the start command that is not its echo.
+    rejected: Option<String>,
     #[cfg(feature = "file_transfer")]
     transport_kind: TransportKind,
     #[cfg(feature = "file_transfer")]
@@ -52,8 +54,10 @@ impl<Transport: Read + Write> Session<Transport> {
     ///
     /// Send a carriage return, then type the start command only after a shell prompt
     /// shows. Text before the prompt is ignored. At a login prompt, the
-    /// carriage return is one empty answer. After the command, a text line other than a
-    /// prompt or the echo reports an error.
+    /// carriage return is one empty answer. After the command, the greeting can
+    /// follow other text, such as a log line of the device. The last such line is
+    /// the error when the shell prompt returns or no greeting arrives. A failed
+    /// start after the command sends the console interrupt.
     pub fn start_on_console(transport: Transport) -> io::Result<Self> {
         Self::new(transport).start_responder()
     }
@@ -78,7 +82,12 @@ impl<Transport: Read + Write> Session<Transport> {
         let transport = self.transport.get_mut();
         writeln!(transport, "{START_COMMAND}")?;
         transport.flush()?;
-        self.greet(Some(START_COMMAND))?;
+        if let Err(error) = self.greet(Some(START_COMMAND)) {
+            // The responder can run: stop it, or it holds the console until
+            // its idle timeout.
+            let _ = self.write_interrupt();
+            return Err(error);
+        }
         Ok(self)
     }
 
@@ -140,6 +149,7 @@ impl<Transport: Read + Write> Session<Transport> {
             services: Services::default(),
             privileged: false,
             maximum_data: 0,
+            rejected: None,
             #[cfg(feature = "file_transfer")]
             transport_kind: TransportKind::Serial,
             #[cfg(feature = "file_transfer")]
@@ -165,8 +175,8 @@ impl<Transport: Read + Write> Session<Transport> {
     }
 
     fn greet(&mut self, command: Option<&str>) -> io::Result<()> {
-        (self.services, self.privileged, self.maximum_data) =
-            self.receive(command, |message| match message {
+        (self.services, self.privileged, self.maximum_data) = self
+            .receive(command, |message| match message {
                 Message::Welcome {
                     version: VERSION,
                     privileged,
@@ -179,6 +189,18 @@ impl<Transport: Read + Write> Session<Transport> {
                     Err(invalid_data("Unsupported console protocol parameters."))
                 }
                 _ => Err(invalid_data("Expected the console greeting.")),
+            })
+            .map_err(|error| match self.rejected.take() {
+                // No greeting arrived: the line can be the reason.
+                Some(text)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    io::Error::other(text)
+                }
+                _ => error,
             })?;
         Ok(())
     }
@@ -254,6 +276,12 @@ impl<Transport: Read + Write> Session<Transport> {
         }
     }
 
+    fn write_interrupt(&mut self) -> io::Result<()> {
+        let transport = self.transport.get_mut();
+        transport.write_all(&[console_protocol::INTERRUPT])?;
+        transport.flush()
+    }
+
     fn send(&mut self, message: Message<'_>) -> io::Result<()> {
         let length = console_protocol::encode_frame(&message, &mut self.output)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
@@ -289,6 +317,13 @@ impl<Transport: Read + Write> Session<Transport> {
         #[cfg(feature = "file_transfer")]
         let mut last_response = Instant::now();
         loop {
+            // The shell shows its prompt again: the command ended without a greeting.
+            if command.is_some()
+                && self.decoder.partial_line().ends_with(SHELL_PROMPT_END)
+                && let Some(text) = self.rejected.take()
+            {
+                return Err(io::Error::other(text));
+            }
             #[cfg(feature = "file_transfer")]
             if self
                 .response_timeout
@@ -381,10 +416,10 @@ impl<Transport: Read + Write> Session<Transport> {
                                 Some((_, part)) if echo == command => part,
                                 _ => text,
                             };
-                            let Some(rest) = echo.strip_prefix(part) else {
-                                return Err(io::Error::other(text.to_owned()));
-                            };
-                            echo = rest.trim_start();
+                            match echo.strip_prefix(part) {
+                                Some(rest) => echo = rest.trim_start(),
+                                None => self.rejected = Some(text.to_owned()),
+                            }
                         }
                     }
                     if let Some(output) = text_output.as_deref_mut() {
@@ -554,8 +589,49 @@ mod tests {
                 output: &output,
             });
             assert_eq!(result.err().unwrap().to_string(), error);
+            assert_eq!(*output.borrow(), b"\rtransfer serve\n\x03");
+        }
+    }
+
+    #[test]
+    fn start_on_console_accepts_a_log_line_before_the_greeting() {
+        let frame = input(&[]).into_inner();
+        let frame = &frame[frame
+            .windows(3)
+            .position(|window| window == b"~XC")
+            .unwrap()..];
+        for lines in [
+            "transfer serve\r\n[debug] A log line\r\n",
+            // The device logs before and in the echo of the command.
+            "[debug] A log line\r\ntransfer serve\r\n",
+            "trans[debug] A log line\r\nfer serve\r\n",
+        ] {
+            let output = RefCell::new(Vec::new());
+            let mut bytes = format!("root@xila:/$ \x1b7{lines}").into_bytes();
+            bytes.extend_from_slice(frame);
+            let result = Session::start_on_console(Transcript {
+                input: Cursor::new(bytes),
+                output: &output,
+            });
+            assert!(result.is_ok(), "{lines:?}");
             assert_eq!(*output.borrow(), b"\rtransfer serve\n");
         }
+    }
+
+    #[test]
+    fn start_on_console_reports_the_last_line_without_a_greeting() {
+        let output = RefCell::new(Vec::new());
+        // No prompt follows, and the stream ends before the greeting.
+        let input =
+            Cursor::new(b"root@xila:/$ transfer serve\r\nFirst line\r\nLast line\r\n".to_vec());
+        let error = Session::start_on_console(Transcript {
+            input,
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "Last line");
+        assert_eq!(*output.borrow(), b"\rtransfer serve\n\x03");
     }
 
     #[test]
@@ -700,7 +776,7 @@ mod tests {
         assert!(!is_no_shell_prompt(&error));
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         assert!(error.to_string().contains("closed the connection"));
-        assert_eq!(*output.borrow(), b"\rtransfer serve\n");
+        assert_eq!(*output.borrow(), b"\rtransfer serve\n\x03");
     }
 
     #[cfg(feature = "file_transfer")]

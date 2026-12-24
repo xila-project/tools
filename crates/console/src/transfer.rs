@@ -150,9 +150,7 @@ impl<Transport: io::Read + io::Write> Session<Transport> {
     /// Request that the responder discard any incomplete upload and return to
     /// the shell. Use only after the handshake has succeeded.
     pub fn interrupt(mut self) -> io::Result<()> {
-        let transport = self.transport.get_mut();
-        transport.write_all(&[console_protocol::INTERRUPT])?;
-        transport.flush()
+        self.write_interrupt()
     }
 
     fn expect_done(&mut self) -> io::Result<()> {

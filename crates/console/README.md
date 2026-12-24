@@ -7,8 +7,10 @@ For an authenticated shell, `Session::start_on_console` starts the responder
 first. It sends a carriage return (the Enter key) and types `transfer serve`
 only after a shell prompt that ends with `$ ` shows. At a login prompt, it
 types nothing more and returns an error. The carriage return is one empty answer
-to that prompt. It returns a plain-text shell error if the responder fails to
-start.
+to that prompt. A text line after the command, such as a log line of the
+device, does not stop the start. If the shell prompt returns or no greeting
+arrives, the last such line is the error. A start that fails after the command
+sends the console interrupt, so that a responder does not keep the console.
 Configure transport timeouts before opening a session. If a Done frame is
 lost, the request waits for the transport timeout.
 

@@ -325,6 +325,7 @@ fn the_command_line_reports_session_errors() {
                 maximum_data: MAXIMUM_DATA as u16,
                 services: Services::default(),
             });
+            responder.interrupt();
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Failure {
@@ -360,8 +361,9 @@ fn a_timeout_after_the_shell_prompt_reports_the_missing_greeting() {
         scope.spawn(move || {
             responder.expect_start();
             // The shell prompt was found and the start command was typed.
-            // Send no greeting: the command times out waiting for it.
-            thread::sleep(Duration::from_secs(3));
+            // Send no greeting: the command times out waiting for it. It then
+            // stops the responder that may run.
+            responder.interrupt();
             responder
         });
         let output = device(&port, &["metadata", REMOTE]);
