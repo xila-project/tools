@@ -381,6 +381,16 @@ fn push_directory_creates_the_missing_directories_before_the_files() {
                 size: 1,
             });
             responder.interrupt();
+
+            responder.greet();
+            responder.expect(Message::Statistics {
+                path: "/temporary/registry",
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::PermissionDenied,
+                text: "The directory is private.",
+            });
+            responder.interrupt();
             responder
         });
         successful(device(&port, &push));
@@ -388,6 +398,7 @@ fn push_directory_creates_the_missing_directories_before_the_files() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied"));
         failed(output, "cannot create the directory /temporary/registry");
         failed(device(&port, &push), "is not a directory");
+        failed(device(&port, &push), "The directory is private.");
         worker.join().unwrap();
     });
 }
