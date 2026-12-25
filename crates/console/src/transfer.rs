@@ -81,15 +81,19 @@ impl<Transport: io::Read + io::Write> Session<Transport> {
 
     /// Upload exactly `size` bytes. The device verifies their SHA-256 digest
     /// before it replaces the destination. Progress reports acknowledged bytes.
+    ///
+    /// `mode` has the permission bits of the device file, at most `0o777`. The
+    /// device selects them when `mode` is [`None`].
     pub fn push(
         &mut self,
         path: &str,
         size: u64,
+        mode: Option<u16>,
         input: &mut impl io::Read,
         mut progress: impl FnMut(u64),
     ) -> io::Result<()> {
         self.require_file_transfer()?;
-        self.send(Message::WriteBegin { path, size })?;
+        self.send(Message::WriteBegin { path, size, mode })?;
         self.expect_done()?;
         let mut buffer = [0; MAXIMUM_DATA];
         let maximum_data = self.transport_kind.data_limit(self.maximum_data);

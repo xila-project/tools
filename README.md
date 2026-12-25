@@ -162,6 +162,22 @@ xila device --port "$PORT" remove /temporary/example.txt
 xila device --port "$PORT" run package -- list
 ```
 
+`push` gives a new device file the read, write and execute bits of the local
+file. An existing device file keeps its bits, so a pulled program stays
+executable when you push it back. Use `--mode` to set other bits, also on an
+existing file. `push` never sends the set-user-identifier, set-group-identifier
+or sticky bit:
+
+```sh
+xila device --port "$PORT" push --mode 755 ./program /temporary/program
+```
+
+Without `--mode`, `push` first asks the device whether the destination is a
+file. Another program on the device can create or remove that file before the
+write starts. Windows files have no permission bits: there, the device uses 644
+for a new file. `pull` creates a local file that only its owner can read and
+write (600).
+
 Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. It prints console output and reports a nonzero exit status as an
 error. It does not forward keyboard input. Console lines over 696 bytes can

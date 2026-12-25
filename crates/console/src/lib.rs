@@ -33,7 +33,9 @@ pub struct FileStatistics {
 /// A session with one request in progress at any given time.
 ///
 /// The caller configures timeouts for the transport. If a method fails, close
-/// the transport or start a fresh session before sending another request.
+/// the transport or start a fresh session before sending another request. One
+/// failure is an exception: after [`Session::statistics`] reports
+/// [`io::ErrorKind::NotFound`], the session accepts the next request.
 pub struct Session<Transport> {
     transport: BufReader<Transport>,
     decoder: LineDecoder,
@@ -184,6 +186,9 @@ impl<Transport: Read + Write> Session<Transport> {
                     services,
                 } if (1..=MAXIMUM_DATA as u16).contains(&maximum_data) => {
                     Ok(Some((services, privileged, maximum_data)))
+                }
+                Message::Welcome { version, .. } if version != VERSION => {
+                    Err(other_version(version))
                 }
                 Message::Welcome { .. } => {
                     Err(invalid_data("Unsupported console protocol parameters."))
@@ -456,6 +461,19 @@ pub fn is_no_shell_prompt(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|source| source.is::<NoShellPrompt>())
+}
+
+/// The error for a responder with another protocol version. It names the
+/// older side, so that the user knows what to update.
+fn other_version(device: u8) -> io::Error {
+    let advice = if device < VERSION {
+        "The device is older. Update the firmware of the device."
+    } else {
+        "This tool is older. Update this tool."
+    };
+    invalid_data(format!(
+        "The device uses version {device} of the console protocol and this tool uses version {VERSION}. {advice}"
+    ))
 }
 
 fn invalid_data(error: impl ToString) -> io::Error {
@@ -876,15 +894,45 @@ mod tests {
     }
 
     #[test]
+    fn a_greeting_with_another_version_names_the_older_side() {
+        for (version, advice) in [
+            (
+                VERSION - 1,
+                "The device is older. Update the firmware of the device.",
+            ),
+            (VERSION + 1, "This tool is older. Update this tool."),
+        ] {
+            let output = RefCell::new(Vec::new());
+            let mut bytes = Vec::new();
+            append_frame(
+                &mut bytes,
+                Message::Welcome {
+                    version,
+                    privileged: false,
+                    maximum_data: MAXIMUM_DATA as u16,
+                    services: Services::default(),
+                },
+            );
+            let error = Session::accept(Transcript {
+                input: Cursor::new(bytes),
+                output: &output,
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "The device uses version {version} of the console protocol and this tool uses version {VERSION}. {advice}"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn accept_rejects_incompatible_greetings() {
         for message in [
             Message::Done,
-            Message::Welcome {
-                version: VERSION - 1,
-                privileged: false,
-                maximum_data: MAXIMUM_DATA as u16,
-                services: Services::default(),
-            },
             Message::Welcome {
                 version: VERSION,
                 privileged: false,
@@ -1048,11 +1096,11 @@ mod tests {
 
         let content = [42; 1030];
         let path = "/data";
-        for (transport, advertised, limit, content) in [
-            (TransportKind::Serial, 512, 176, &content[..]),
-            (TransportKind::PseudoTerminal, 512, 512, &content[..]),
-            (TransportKind::Serial, 64, 64, &content[..]),
-            (TransportKind::PseudoTerminal, 512, 512, &content[..0]),
+        for (transport, advertised, limit, content, mode) in [
+            (TransportKind::Serial, 512, 176, &content[..], Some(0o755)),
+            (TransportKind::PseudoTerminal, 512, 512, &content[..], None),
+            (TransportKind::Serial, 64, 64, &content[..], Some(0)),
+            (TransportKind::PseudoTerminal, 512, 512, &content[..0], None),
         ] {
             let digest = Sha256::digest(content).into();
             let mut replies = Vec::new();
@@ -1084,7 +1132,7 @@ mod tests {
             let size = content.len() as u64;
             let mut acknowledged = 0;
             session
-                .push(path, size, &mut Cursor::new(content), |sent| {
+                .push(path, size, mode, &mut Cursor::new(content), |sent| {
                     acknowledged = sent
                 })
                 .unwrap();
@@ -1096,6 +1144,7 @@ mod tests {
                 Message::WriteBegin {
                     path,
                     size: content.len() as u64,
+                    mode,
                 },
             );
             for chunk in content.chunks(limit) {

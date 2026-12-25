@@ -5,6 +5,9 @@ The Xila developer command line.
 The default `device_transfer` Cargo feature enables `xila device`.
 See [Running devices](../../README.md#running-devices).
 
+`xila device push` gives a new device file the permission bits of the local
+file. An existing device file keeps its bits, unless `--mode` gives other bits.
+
 The default `firmware_update` Cargo feature enables `xila firmware` and
 `xila package firmware`.
 See [Firmware updates](../../README.md#firmware-updates).
@@ -16,3 +19,4 @@ See [Firmware updates](../../README.md#firmware-updates).
 - [0004. Pin cross-repository dependencies by branch and lockfile](../../documentation/decisions/0004-branch-main-dependencies-with-lockfile.md)
 - [0005. Release through the workspace version tag](../../documentation/decisions/0005-workspace-release-tag.md)
 - [0008. Add the files of a directory to a seeded image](../../documentation/decisions/0008-overlay-directory-on-seeded-image.md)
+- [0009. Send the local file mode in `xila device push`](../../documentation/decisions/0009-send-the-local-file-mode-in-device-push.md)

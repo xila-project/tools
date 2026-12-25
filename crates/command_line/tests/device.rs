@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::fs::PermissionsExt},
     process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
@@ -87,6 +87,15 @@ impl Responder {
         });
     }
 
+    /// `push` asks about its destination, and nothing has this path.
+    fn expect_missing(&mut self) {
+        self.expect(Message::Statistics { path: REMOTE });
+        self.send(Message::Failure {
+            code: FailureCode::NotFound,
+            text: "No such file or directory.",
+        });
+    }
+
     fn end(&mut self) {
         self.expect(Message::End);
         self.send(Message::Done);
@@ -148,15 +157,19 @@ fn the_command_line_uses_the_console_protocol() {
     let downloaded = scratch.path().join("download");
     let contents: Vec<_> = (0..1190).map(|value| value as u8).collect();
     fs::write(&local, &contents).unwrap();
+    // The set-user-identifier bit must not reach the device.
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o4750)).unwrap();
 
     let (mut responder, _terminal, port) = pseudo_terminal();
     thread::scope(|scope| {
         let content = &contents;
         let worker = scope.spawn(move || {
             responder.greet();
+            responder.expect_missing();
             responder.expect(Message::WriteBegin {
                 path: REMOTE,
                 size: content.len() as u64,
+                mode: Some(0o750),
             });
             responder.send(Message::Done);
             for chunk in content.chunks(MAXIMUM_DATA) {
@@ -213,6 +226,38 @@ fn the_command_line_uses_the_console_protocol() {
             responder.expect(Message::Remove { path: REMOTE });
             responder.send(Message::Done);
             responder.end();
+
+            responder.greet();
+            responder.expect(Message::WriteBegin {
+                path: REMOTE,
+                size: content.len() as u64,
+                mode: Some(0o600),
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::Failed,
+                text: "Stop after the request.",
+            });
+            responder.interrupt();
+
+            // An existing file keeps its bits, also after a pull.
+            for _ in 0..2 {
+                responder.greet();
+                responder.expect(Message::Statistics { path: REMOTE });
+                responder.send(Message::FileStatistics {
+                    kind: EntryKind::File,
+                    size: content.len() as u64,
+                });
+                responder.expect(Message::WriteBegin {
+                    path: REMOTE,
+                    size: content.len() as u64,
+                    mode: None,
+                });
+                responder.send(Message::Failure {
+                    code: FailureCode::Failed,
+                    text: "Stop after the request.",
+                });
+                responder.interrupt();
+            }
             responder
         });
 
@@ -238,6 +283,20 @@ fn the_command_line_uses_the_console_protocol() {
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("exited with status 7"));
         successful(device(&port, &["remove", REMOTE]));
+        let source = local.to_str().unwrap();
+        failed(
+            device(&port, &["push", "--mode", "600", source, REMOTE]),
+            "Stop after the request.",
+        );
+        // The pulled file has mode 600. It must not reach the existing file.
+        let pulled = fs::metadata(&downloaded).unwrap().permissions().mode();
+        assert_eq!(pulled & 0o777, 0o600);
+        for source in [source, downloaded.to_str().unwrap()] {
+            failed(
+                device(&port, &["push", source, REMOTE]),
+                "Stop after the request.",
+            );
+        }
         worker.join().unwrap();
     });
 }
@@ -333,6 +392,14 @@ fn the_command_line_reports_session_errors() {
                 text: "Cannot remove this file.",
             });
             responder.interrupt();
+            // `push` stops when the device cannot tell whether the file exists.
+            responder.greet();
+            responder.expect(Message::Statistics { path: REMOTE });
+            responder.send(Message::Failure {
+                code: FailureCode::PermissionDenied,
+                text: "Cannot read this directory.",
+            });
+            responder.interrupt();
             responder.greet();
             responder.expect(Message::Statistics { path: REMOTE });
             responder.interrupt();
@@ -340,6 +407,13 @@ fn the_command_line_reports_session_errors() {
         });
         let stat = ["metadata", REMOTE];
         let push = ["push", scratch.path().to_str().unwrap(), REMOTE];
+        for mode in ["8", "1000", "rwx", ""] {
+            let push = ["push", "--mode", mode, "missing", REMOTE];
+            failed(
+                device(missing.to_str().unwrap(), &push),
+                "octal number from 0 to 777",
+            );
+        }
         failed(
             device(missing.to_str().unwrap(), &push),
             "must be a regular file",
@@ -347,8 +421,13 @@ fn the_command_line_reports_session_errors() {
         let unreachable_destination = missing.join("download");
         let pull = ["pull", REMOTE, unreachable_destination.to_str().unwrap()];
         failed(device(&port, &pull), "No such file or directory");
-        failed(device(&port, &stat), "Cannot start the transfer session");
+        failed(
+            device(&port, &stat),
+            "The device is older. Update the firmware of the device.",
+        );
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
+        let push = ["push", existing.to_str().unwrap(), REMOTE];
+        failed(device(&port, &push), "Permission denied");
         failed(device(&port, &stat), "The device transfer timed out");
         worker.join().unwrap();
     });
@@ -411,14 +490,17 @@ fn control_c_discards_an_incomplete_transfer() {
 
     let data = [42; MAXIMUM_DATA * 2];
     fs::write(&local, data).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o640)).unwrap();
     let child = device_command(&port, &["push", local.to_str().unwrap(), REMOTE])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     responder.greet();
+    responder.expect_missing();
     responder.expect(Message::WriteBegin {
         path: REMOTE,
         size: data.len() as u64,
+        mode: Some(0o640),
     });
     responder.send(Message::Done);
     responder.expect(Message::WriteData {
