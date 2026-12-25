@@ -1,7 +1,7 @@
 # 0010. Create device directories with the shell
 
 - Date: 2026-12-25
-- Status: Proposed
+- Status: Accepted
 - Source: Recorded (https://github.com/xila-project/applications/issues/516)
 - Crates: `xila-tools`
 - Review trigger: the console protocol gets a new version for another reason, or a board has the transfer responder and no shell executable
