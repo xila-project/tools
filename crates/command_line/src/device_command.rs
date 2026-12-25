@@ -10,7 +10,9 @@ use getargs_derive::{GetArgs, Subcommand};
 
 use crate::Result;
 
+mod directory;
 mod transport;
+use directory::DirectoryContent;
 use transport::{Cancellation, Port};
 
 type DeviceSession = Session<Port>;
@@ -52,6 +54,17 @@ pub enum DeviceCommand<'a> {
         #[arg(value_name = "DESTINATION")]
         destination: &'a str,
     },
+    /// Copy the content of a local directory to a device directory.
+    ///
+    /// The command creates the missing directories below the parent of
+    /// DESTINATION with the shell of the device. It replaces the files that
+    /// exist and keeps the other ones. The permission bits are as for `push`.
+    PushDirectory {
+        #[arg(value_name = "SOURCE")]
+        source: &'a str,
+        #[arg(value_name = "DESTINATION")]
+        destination: &'a str,
+    },
     /// Copy a device file to a new local file.
     Pull {
         #[arg(value_name = "SOURCE")]
@@ -85,9 +98,65 @@ pub enum DeviceCommand<'a> {
     },
 }
 
+/// A local file to copy to the device.
+struct Upload {
+    input: File,
+    size: u64,
+    /// Bits of `--mode`.
+    given: Option<u16>,
+    /// Bits of the local file.
+    source: Option<u16>,
+}
+
+impl Upload {
+    fn open(source: &Path, given: Option<u16>) -> io::Result<Self> {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let input = options.open(source)?;
+        let metadata = input.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The local source must be a regular file.",
+            ));
+        }
+        Ok(Self {
+            input,
+            size: metadata.len(),
+            given,
+            source: permission_bits(&metadata),
+        })
+    }
+
+    fn send(mut self, session: &mut DeviceSession, remote: &str) -> io::Result<()> {
+        let size = self.size;
+        // The device keeps the bits of a file that it replaces when the
+        // request has no mode.
+        let mode = match self.given {
+            Some(mode) => Some(mode),
+            None => match self.source {
+                Some(mode) if !is_file(session, remote)? => Some(mode),
+                _ => None,
+            },
+        };
+        match mode {
+            Some(mode) => eprintln!("Uploading {size} bytes with mode {mode:03o}."),
+            None => eprintln!("Uploading {size} bytes."),
+        }
+        session.push(remote, size, mode, &mut self.input, progress("Sent"))?;
+        eprintln!("Uploaded and verified {size} bytes.");
+        Ok(())
+    }
+}
+
 enum PreparedCommand<'a> {
-    /// Destination, input, size, bits of `--mode` and bits of the source.
-    Push(&'a str, File, u64, Option<u16>, Option<u16>),
+    Push(&'a str, Upload),
+    PushDirectory(DirectoryContent),
     Pull(&'a str, &'a str, tempfile::NamedTempFile),
     List(&'a str),
     Metadata(&'a str),
@@ -104,29 +173,12 @@ impl<'a> PreparedCommand<'a> {
                 destination,
             } => {
                 let mode = mode.map(parse_mode).transpose()?;
-                let mut options = File::options();
-                options.read(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NONBLOCK);
-                }
-                let input = options.open(source)?;
-                let metadata = input.metadata()?;
-                if !metadata.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "The local source must be a regular file.",
-                    ));
-                }
-                Self::Push(
-                    destination,
-                    input,
-                    metadata.len(),
-                    mode,
-                    permission_bits(&metadata),
-                )
+                Self::Push(destination, Upload::open(Path::new(source), mode)?)
             }
+            DeviceCommand::PushDirectory {
+                source,
+                destination,
+            } => Self::PushDirectory(DirectoryContent::read(Path::new(source), destination)?),
             DeviceCommand::Pull {
                 source,
                 destination,
@@ -158,22 +210,15 @@ impl<'a> PreparedCommand<'a> {
     fn execute(self, session: &mut DeviceSession, cancellation: Cancellation) -> io::Result<i32> {
         let mut output = io::stdout().lock();
         match self {
-            Self::Push(remote, mut input, size, given, source) => {
-                // The device keeps the bits of a file that it replaces when the
-                // request has no mode.
-                let mode = match given {
-                    Some(mode) => Some(mode),
-                    None => match source {
-                        Some(mode) if !is_file(session, remote)? => Some(mode),
-                        _ => None,
-                    },
-                };
-                match mode {
-                    Some(mode) => eprintln!("Uploading {size} bytes with mode {mode:03o}."),
-                    None => eprintln!("Uploading {size} bytes."),
+            Self::Push(remote, upload) => upload.send(session, remote)?,
+            Self::PushDirectory(content) => {
+                for directory in &content.directories {
+                    directory::create(session, directory)?;
                 }
-                session.push(remote, size, mode, &mut input, progress("Sent"))?;
-                eprintln!("Uploaded and verified {size} bytes.");
+                for (local, remote) in &content.files {
+                    eprintln!("Copying to {remote}.");
+                    Upload::open(local, None)?.send(session, remote)?;
+                }
             }
             Self::Pull(remote, local, mut file) => {
                 eprintln!("Downloading {remote}.");
@@ -307,6 +352,7 @@ mod tests {
         for (command, parameters) in [
             ("Push", &["push", "local", "/remote"][..]),
             ("Push", &["push", "--mode", "755", "local", "/remote"]),
+            ("PushDirectory", &["push-directory", "local", "/remote"]),
             ("Pull", &["pull", "/remote", "local"]),
             ("Metadata", &["metadata", "/remote"]),
             ("Run", &["run", "program", "--", "--example"]),
