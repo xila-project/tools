@@ -10,8 +10,8 @@ use std::{
 };
 
 use console_protocol::{
-    EntryKind, Event, FailureCode, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message, Services,
-    VERSION, encode_frame,
+    EntryKind, Event, FailureCode, HashAlgorithm, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message,
+    Services, VERSION, encode_frame,
 };
 use serialport::{SerialPort, TTYPort};
 use sha2::{Digest, Sha256};
@@ -131,7 +131,10 @@ impl Responder {
         self.expect(Message::WriteData { data });
         self.send(Message::Done);
         let digest = Sha256::digest(data).into();
-        self.expect(Message::WriteEnd { digest });
+        self.expect(Message::WriteEnd {
+            algorithm: HashAlgorithm::Sha256,
+            digest,
+        });
         self.send(Message::Done);
     }
 
@@ -216,7 +219,10 @@ fn the_command_line_uses_the_console_protocol() {
                 responder.send(Message::Done);
             }
             let digest = Sha256::digest(content).into();
-            responder.expect(Message::WriteEnd { digest });
+            responder.expect(Message::WriteEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest,
+            });
             responder.send(Message::Done);
             responder.end();
 
@@ -225,7 +231,10 @@ fn the_command_line_uses_the_console_protocol() {
             for chunk in content.chunks(MAXIMUM_DATA) {
                 responder.send(Message::Data { data: chunk });
             }
-            responder.send(Message::DataEnd { digest });
+            responder.send(Message::DataEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest,
+            });
             responder.end();
 
             responder.greet();
@@ -454,7 +463,10 @@ fn a_failed_download_leaves_no_local_file() {
             responder.send(Message::Data {
                 data: b"wrong content",
             });
-            responder.send(Message::DataEnd { digest: [0; 32] });
+            responder.send(Message::DataEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest: [0; 32],
+            });
             responder.interrupt();
         });
         failed(
@@ -524,6 +536,14 @@ fn the_command_line_reports_session_errors() {
                 privileged: false,
                 maximum_data: MAXIMUM_DATA as u16,
                 services: Services::default(),
+            });
+            responder.expect(Message::Hello {
+                minimum_version: VERSION,
+                maximum_version: VERSION,
+            });
+            responder.send(Message::UnsupportedVersion {
+                minimum_version: VERSION - 1,
+                maximum_version: VERSION - 1,
             });
             responder.interrupt();
             responder.greet();
