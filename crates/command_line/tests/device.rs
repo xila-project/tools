@@ -392,6 +392,14 @@ fn the_command_line_reports_session_errors() {
                 text: "Cannot remove this file.",
             });
             responder.interrupt();
+            // `push` stops when the device cannot tell whether the file exists.
+            responder.greet();
+            responder.expect(Message::Statistics { path: REMOTE });
+            responder.send(Message::Failure {
+                code: FailureCode::PermissionDenied,
+                text: "Cannot read this directory.",
+            });
+            responder.interrupt();
             responder.greet();
             responder.expect(Message::Statistics { path: REMOTE });
             responder.interrupt();
@@ -418,6 +426,8 @@ fn the_command_line_reports_session_errors() {
             "The device is older. Update the firmware of the device.",
         );
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
+        let push = ["push", existing.to_str().unwrap(), REMOTE];
+        failed(device(&port, &push), "Permission denied");
         failed(device(&port, &stat), "The device transfer timed out");
         worker.join().unwrap();
     });
