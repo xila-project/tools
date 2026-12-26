@@ -155,6 +155,7 @@ or `--pseudo-terminal` to allow full frames on a pseudo terminal.
 
 ```sh
 xila device --port "$PORT" push ./example.txt /temporary/example.txt
+xila device --port "$PORT" push-directory ./example /temporary/example
 xila device --port "$PORT" pull /temporary/example.txt ./copy.txt
 xila device --port "$PORT" list /temporary
 xila device --port "$PORT" metadata /temporary/example.txt
@@ -177,6 +178,15 @@ file. Another program on the device can create or remove that file before the
 write starts. Windows files have no permission bits: there, the device uses 644
 for a new file. `pull` creates a local file that only its owner can read and
 write (600).
+
+`push-directory` copies the content of a local directory in one session. It
+creates each missing directory of DESTINATION and below it with `mkdir` in the
+shell of the device, so the device needs
+`/applications/executables/command_line_shell`. The parent of DESTINATION must
+exist. The command replaces files that exist, and does not remove other files.
+The names of the directories can contain only ASCII letters, digits, `.`, `_`
+and `-`. The command refuses a symbolic link. After an error or Control+C, the
+files of the complete uploads stay on the device.
 
 Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. It prints console output and reports a nonzero exit status as an

@@ -89,11 +89,50 @@ impl Responder {
 
     /// `push` asks about its destination, and nothing has this path.
     fn expect_missing(&mut self) {
-        self.expect(Message::Statistics { path: REMOTE });
+        self.expect_missing_path(REMOTE);
+    }
+
+    fn expect_missing_path(&mut self, path: &str) {
+        self.expect(Message::Statistics { path });
         self.send(Message::Failure {
             code: FailureCode::NotFound,
             text: "No such file or directory.",
         });
+    }
+
+    fn expect_directory(&mut self, path: &str) {
+        self.expect(Message::Statistics { path });
+        self.send(Message::FileStatistics {
+            kind: EntryKind::Directory,
+            size: 0,
+        });
+    }
+
+    /// The host runs `mkdir` in the shell, which writes `text`.
+    fn expect_creation(&mut self, path: &str, text: &[u8], status: i32) {
+        self.expect_missing_path(path);
+        self.expect(Message::Run {
+            path: "command_line_shell",
+            arguments: &format!("-c\0mkdir {path}"),
+        });
+        self.send(Message::Done);
+        self.text(text);
+        self.send(Message::Exited { status });
+    }
+
+    fn expect_upload(&mut self, path: &str, data: &[u8]) {
+        self.expect_missing_path(path);
+        self.expect(Message::WriteBegin {
+            path,
+            size: data.len() as u64,
+            mode: Some(0o640),
+        });
+        self.send(Message::Done);
+        self.expect(Message::WriteData { data });
+        self.send(Message::Done);
+        let digest = Sha256::digest(data).into();
+        self.expect(Message::WriteEnd { digest });
+        self.send(Message::Done);
     }
 
     fn end(&mut self) {
@@ -299,6 +338,108 @@ fn the_command_line_uses_the_console_protocol() {
         }
         worker.join().unwrap();
     });
+}
+
+#[test]
+fn push_directory_creates_the_missing_directories_before_the_files() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let source = scratch.path().join("registry");
+    fs::create_dir_all(source.join("packages/dev")).unwrap();
+    for (name, data) in [("root.json", "root"), ("packages/dev/1.0.0.json", "entry")] {
+        let path = source.join(name);
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let push = [
+        "push-directory",
+        source.to_str().unwrap(),
+        "/temporary/registry",
+    ];
+    thread::scope(|scope| {
+        let worker = scope.spawn(move || {
+            responder.greet();
+            responder.expect_creation("/temporary/registry", b"", 0);
+            // An earlier copy created this directory.
+            responder.expect_directory("/temporary/registry/packages");
+            responder.expect_creation("/temporary/registry/packages/dev", b"", 0);
+            responder.expect_upload("/temporary/registry/packages/dev/1.0.0.json", b"entry");
+            responder.expect_upload("/temporary/registry/root.json", b"root");
+            responder.end();
+
+            // Without a directory, the host sends no file.
+            responder.greet();
+            responder.expect_creation("/temporary/registry", b"Permission denied\r\n", 1);
+            responder.interrupt();
+
+            responder.greet();
+            responder.expect(Message::Statistics {
+                path: "/temporary/registry",
+            });
+            responder.send(Message::FileStatistics {
+                kind: EntryKind::File,
+                size: 1,
+            });
+            responder.interrupt();
+
+            responder.greet();
+            responder.expect(Message::Statistics {
+                path: "/temporary/registry",
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::PermissionDenied,
+                text: "The directory is private.",
+            });
+            responder.interrupt();
+            responder
+        });
+        successful(device(&port, &push));
+        let output = device(&port, &push);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied"));
+        failed(output, "cannot create the directory /temporary/registry");
+        failed(device(&port, &push), "is not a directory");
+        failed(device(&port, &push), "The directory is private.");
+        worker.join().unwrap();
+    });
+}
+
+/// The shell of the device parses the path of a directory.
+#[test]
+fn push_directory_refuses_other_paths_and_links_before_it_opens_the_port() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let missing = scratch.path().join("missing");
+    let source = scratch.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let push = |destination: &str| {
+        let push = ["push-directory", source.to_str().unwrap(), destination];
+        device(missing.to_str().unwrap(), &push)
+    };
+    for destination in [
+        "relative",
+        "/",
+        "/temporary/",
+        "/temporary/../system",
+        "/temporary/a;reboot",
+        "/temporary/a b",
+        "/temporary/$HOME",
+    ] {
+        failed(push(destination), "must be an absolute path");
+    }
+    fs::create_dir(source.join("a&b")).unwrap();
+    failed(push("/temporary/copy"), "must be an absolute path");
+    fs::remove_dir(source.join("a&b")).unwrap();
+    std::os::unix::fs::symlink("missing", source.join("link")).unwrap();
+    failed(push("/temporary/copy"), "not a regular file or a directory");
+    fs::remove_file(source.join("link")).unwrap();
+    // Other systems refuse to create this name.
+    #[cfg(target_os = "linux")]
+    {
+        let name: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"a\xff");
+        fs::write(source.join(name), "").unwrap();
+        failed(push("/temporary/copy"), "is not UTF-8");
+        fs::remove_file(source.join(name)).unwrap();
+    }
+    failed(push("/temporary/copy"), "Cannot open");
 }
 
 #[test]
