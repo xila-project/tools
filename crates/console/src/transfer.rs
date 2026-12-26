@@ -1,6 +1,6 @@
 use std::io;
 
-use console_protocol::{MAXIMUM_DATA, Message};
+use console_protocol::{HashAlgorithm, MAXIMUM_DATA, Message};
 use sha2::{Digest, Sha256};
 
 use super::{FileStatistics, Session, invalid_data};
@@ -67,9 +67,10 @@ impl<Transport: io::Read + io::Write> Session<Transport> {
                 progress(received);
                 Ok(None)
             }
-            Message::DataEnd { digest } if hasher.clone().finalize().as_slice() == digest => {
-                Ok(Some(received))
-            }
+            Message::DataEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest,
+            } if hasher.clone().finalize().as_slice() == digest => Ok(Some(received)),
             Message::DataEnd { .. } => {
                 Err(invalid_data("The download SHA-256 digest does not match."))
             }
@@ -110,7 +111,10 @@ impl<Transport: io::Read + io::Write> Session<Transport> {
             progress(written);
         }
         let digest = hasher.finalize().into();
-        self.send(Message::WriteEnd { digest })?;
+        self.send(Message::WriteEnd {
+            algorithm: HashAlgorithm::Sha256,
+            digest,
+        })?;
         self.expect_done()
     }
 

@@ -35,9 +35,12 @@ fn attributes(path: &str, kind: Kind) -> Attributes {
         .set_mask(AttributeFlags::all())
         .set_kind(kind)
         .set_permissions(Permissions::from_octal(permissions).unwrap());
-    // Size and link count are read-only, filesystem-computed attributes.
-    result = result
-        .set_mask(AttributeFlags::all().difference(AttributeFlags::Size | AttributeFlags::Links));
+    // Size and link count are read-only, filesystem-computed attributes. The
+    // file system also gives the inode of each entry (xila-project/core#1548).
+    result = result.set_mask(
+        AttributeFlags::all()
+            .difference(AttributeFlags::Size | AttributeFlags::Links | AttributeFlags::Inode),
+    );
     if matches!(
         path,
         "/system/accounts" | "/system/accounts/users" | "/system/accounts/groups"
@@ -85,7 +88,7 @@ fn verify_attributes(file_system: &little_fs::FileSystem, path: &str, kind: Kind
         || actual.get_permissions() != expected.get_permissions()
         || actual.get_user() != expected.get_user()
         || actual.get_group() != expected.get_group()
-        || actual.get_inode() != expected.get_inode()
+        || actual.get_inode().is_none_or(|inode| *inode == 0)
         || actual.get_creation() != expected.get_creation()
         || actual.get_modification() != expected.get_modification()
         || actual.get_access() != expected.get_access()

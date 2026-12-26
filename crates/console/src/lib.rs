@@ -17,11 +17,15 @@ pub use console_protocol::{
 use console_protocol::{
     Event, FailureCode, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message, VERSION,
     debugging::{Request, Response},
+    select_version,
 };
 
 const START_COMMAND: &str = "transfer serve";
 /// The end of the prompt `user@host:directory$ ` of the shell.
 const SHELL_PROMPT_END: &[u8] = b"$ ";
+/// Maximum number of `Welcome` frames with an unknown version skipped while
+/// waiting for the answer to `Hello`.
+const MAXIMUM_SKIPPED_GREETINGS: usize = 4;
 
 /// Metadata for a device file system entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +88,7 @@ impl<Transport: Read + Write> Session<Transport> {
         let transport = self.transport.get_mut();
         writeln!(transport, "{START_COMMAND}")?;
         transport.flush()?;
-        if let Err(error) = self.greet(Some(START_COMMAND)) {
+        if let Err(error) = self.greet(Some(START_COMMAND), false) {
             // The responder can run: stop it, or it holds the console until
             // its idle timeout.
             let _ = self.write_interrupt();
@@ -139,7 +143,7 @@ impl<Transport: Read + Write> Session<Transport> {
 
     fn accept_greeting(transport: Transport, command: Option<&str>) -> io::Result<Self> {
         let mut session = Self::new(transport);
-        session.greet(command)?;
+        session.greet(command, false)?;
         Ok(session)
     }
 
@@ -171,43 +175,105 @@ impl<Transport: Read + Write> Session<Transport> {
         let mut session = Self::new(transport);
         session.transport_kind = transport_kind;
         session.response_timeout = Some(timeout);
-        session.send(Message::Hello { version: VERSION })?;
-        session.greet(None)?;
+        session.send(Message::Hello {
+            minimum_version: VERSION,
+            maximum_version: VERSION,
+        })?;
+        session.greet(None, true)?;
         Ok(session)
     }
 
-    fn greet(&mut self, command: Option<&str>) -> io::Result<()> {
-        (self.services, self.privileged, self.maximum_data) = self
-            .receive(command, |message| match message {
+    fn greet(&mut self, command: Option<&str>, mut hello_sent: bool) -> io::Result<()> {
+        enum Greeting {
+            Accepted {
+                services: Services,
+                privileged: bool,
+                maximum_data: u16,
+            },
+            OtherVersion(u8),
+        }
+        let mut skipped = 0usize;
+        let mut seen_version: Option<(u8, u8)> = None;
+        loop {
+            let outcome = self.receive(command, |message| match message {
                 Message::Welcome {
-                    version: VERSION,
+                    version,
                     privileged,
                     maximum_data,
                     services,
-                } if (1..=MAXIMUM_DATA as u16).contains(&maximum_data) => {
-                    Ok(Some((services, privileged, maximum_data)))
+                } if select_version(version, version, VERSION, VERSION).is_some() => {
+                    if (1..=MAXIMUM_DATA as u16).contains(&maximum_data) {
+                        Ok(Some(Greeting::Accepted {
+                            services,
+                            privileged,
+                            maximum_data,
+                        }))
+                    } else {
+                        Err(invalid_data("Unsupported console protocol parameters."))
+                    }
                 }
-                Message::Welcome { version, .. } if version != VERSION => {
-                    Err(other_version(version))
-                }
-                Message::Welcome { .. } => {
-                    Err(invalid_data("Unsupported console protocol parameters."))
-                }
+                Message::Welcome { version, .. } => Ok(Some(Greeting::OtherVersion(version))),
+                Message::UnsupportedVersion {
+                    minimum_version,
+                    maximum_version,
+                } => Err(other_version(minimum_version, maximum_version)),
                 _ => Err(invalid_data("Expected the console greeting.")),
-            })
-            .map_err(|error| match self.rejected.take() {
-                // No greeting arrived: the line can be the reason.
-                Some(text)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    io::Error::other(text)
+            });
+            match outcome {
+                Ok(Greeting::Accepted {
+                    services,
+                    privileged,
+                    maximum_data,
+                }) => {
+                    self.services = services;
+                    self.privileged = privileged;
+                    self.maximum_data = maximum_data;
+                    return Ok(());
                 }
-                _ => error,
-            })?;
-        Ok(())
+                Ok(Greeting::OtherVersion(version)) => {
+                    // A device greets with its highest version. With an older
+                    // one there is no common version, and version 3 does not
+                    // answer a `Hello` with a range.
+                    if version < VERSION {
+                        return Err(other_version(version, version));
+                    }
+                    seen_version = Some((version, version));
+                    if skipped >= MAXIMUM_SKIPPED_GREETINGS {
+                        return Err(other_version(version, version));
+                    }
+                    skipped += 1;
+                    if !hello_sent {
+                        self.send(Message::Hello {
+                            minimum_version: VERSION,
+                            maximum_version: VERSION,
+                        })?;
+                        hello_sent = true;
+                    }
+                }
+                Err(error) => {
+                    if let Some((minimum, maximum)) = seen_version
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                        )
+                    {
+                        return Err(other_version(minimum, maximum));
+                    }
+                    return Err(match self.rejected.take() {
+                        // No greeting arrived: the line can be the reason.
+                        Some(text)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                            ) =>
+                        {
+                            io::Error::other(text)
+                        }
+                        _ => error,
+                    });
+                }
+            }
+        }
     }
 
     pub fn services(&self) -> Services {
@@ -365,7 +431,11 @@ impl<Transport: Read + Write> Session<Transport> {
                 Some(Event::Line {
                     frame: Some(Ok(message)),
                     ..
-                }) if command.is_some() && !matches!(message, Message::Welcome { .. }) => {}
+                }) if command.is_some()
+                    && !matches!(
+                        message,
+                        Message::Welcome { .. } | Message::UnsupportedVersion { .. }
+                    ) => {}
                 Some(Event::Line {
                     frame: Some(Ok(Message::Failure { code, text })),
                     ..
@@ -463,16 +533,21 @@ pub fn is_no_shell_prompt(error: &io::Error) -> bool {
         .is_some_and(|source| source.is::<NoShellPrompt>())
 }
 
-/// The error for a responder with another protocol version. It names the
+/// The error for a responder with another protocol version range. It names the
 /// older side, so that the user knows what to update.
-fn other_version(device: u8) -> io::Error {
-    let advice = if device < VERSION {
+fn other_version(device_minimum: u8, device_maximum: u8) -> io::Error {
+    let advice = if device_maximum < VERSION {
         "The device is older. Update the firmware of the device."
     } else {
         "This tool is older. Update this tool."
     };
+    let device = if device_minimum == device_maximum {
+        format!("version {device_minimum}")
+    } else {
+        format!("versions {device_minimum}-{device_maximum}")
+    };
     invalid_data(format!(
-        "The device uses version {device} of the console protocol and this tool uses version {VERSION}. {advice}"
+        "The device uses {device} of the console protocol and this tool uses version {VERSION}. {advice}"
     ))
 }
 
@@ -812,6 +887,7 @@ mod tests {
             Message::Done,
             Message::Data { data: b"abc" },
             Message::DataEnd {
+                algorithm: console_protocol::HashAlgorithm::Sha256,
                 digest: Sha256::digest(b"abc").into(),
             },
             Message::Done,
@@ -913,6 +989,15 @@ mod tests {
                     services: Services::default(),
                 },
             );
+            if version > VERSION {
+                append_frame(
+                    &mut bytes,
+                    Message::UnsupportedVersion {
+                        minimum_version: version,
+                        maximum_version: version,
+                    },
+                );
+            }
             let error = Session::accept(Transcript {
                 input: Cursor::new(bytes),
                 output: &output,
@@ -926,7 +1011,230 @@ mod tests {
                     "The device uses version {version} of the console protocol and this tool uses version {VERSION}. {advice}"
                 )
             );
+            // An older device cannot answer, so the tool sends nothing.
+            let mut expected = Vec::new();
+            if version > VERSION {
+                append_frame(
+                    &mut expected,
+                    Message::Hello {
+                        minimum_version: VERSION,
+                        maximum_version: VERSION,
+                    },
+                );
+            }
+            assert_eq!(*output.borrow(), expected);
         }
+    }
+
+    #[test]
+    fn a_newer_initial_greeting_negotiates_down_to_a_common_version() {
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        // A device with range 4-5 greets with 5, then answers 4 to Hello.
+        for version in [VERSION + 1, VERSION] {
+            append_frame(
+                &mut bytes,
+                Message::Welcome {
+                    version,
+                    privileged: true,
+                    maximum_data: MAXIMUM_DATA as u16,
+                    services: Services {
+                        file_transfer: true,
+                        debugging: false,
+                    },
+                },
+            );
+        }
+        let session = Session::accept(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .unwrap();
+        assert!(session.privileged());
+        let mut expected = Vec::new();
+        append_frame(
+            &mut expected,
+            Message::Hello {
+                minimum_version: VERSION,
+                maximum_version: VERSION,
+            },
+        );
+        assert_eq!(*output.borrow(), expected);
+
+        // On start_on_console, the command path also negotiates and handles UnsupportedVersion.
+        let output = RefCell::new(Vec::new());
+        let mut bytes = b"root@xila:/$ transfer serve\r\n".to_vec();
+        append_frame(
+            &mut bytes,
+            Message::Welcome {
+                version: VERSION + 1,
+                privileged: true,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            },
+        );
+        append_frame(
+            &mut bytes,
+            Message::UnsupportedVersion {
+                minimum_version: VERSION + 1,
+                maximum_version: VERSION + 2,
+            },
+        );
+        let error = Session::start_on_console(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The device uses versions {}-{} of the console protocol and this tool uses version {VERSION}. This tool is older. Update this tool.",
+                VERSION + 1,
+                VERSION + 2
+            )
+        );
+    }
+
+    #[test]
+    fn a_silent_or_repeating_device_after_an_unknown_greeting_reports_the_seen_version() {
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        append_frame(
+            &mut bytes,
+            Message::Welcome {
+                version: VERSION + 1,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            },
+        );
+        let error = Session::accept(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The device uses version {} of the console protocol and this tool uses version {VERSION}. This tool is older. Update this tool.",
+                VERSION + 1
+            )
+        );
+
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        for _ in 0..=MAXIMUM_SKIPPED_GREETINGS {
+            append_frame(
+                &mut bytes,
+                Message::Welcome {
+                    version: VERSION + 1,
+                    privileged: false,
+                    maximum_data: MAXIMUM_DATA as u16,
+                    services: Services::default(),
+                },
+            );
+        }
+        let error = Session::accept(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The device uses version {} of the console protocol and this tool uses version {VERSION}. This tool is older. Update this tool.",
+                VERSION + 1
+            )
+        );
+
+        struct ThenTimeout<'a>(Transcript<'a>);
+        impl Read for ThenTimeout<'_> {
+            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+                match self.0.read(data) {
+                    Ok(0) => Err(io::ErrorKind::TimedOut.into()),
+                    other => other,
+                }
+            }
+        }
+        impl Write for ThenTimeout<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.write(data)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        append_frame(
+            &mut bytes,
+            Message::Welcome {
+                version: VERSION + 1,
+                privileged: false,
+                maximum_data: MAXIMUM_DATA as u16,
+                services: Services::default(),
+            },
+        );
+        let error = Session::accept(ThenTimeout(Transcript {
+            input: Cursor::new(bytes),
+            output: &output,
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The device uses version {} of the console protocol and this tool uses version {VERSION}. This tool is older. Update this tool.",
+                VERSION + 1
+            )
+        );
+    }
+
+    #[cfg(feature = "file_transfer")]
+    #[test]
+    fn connect_waits_for_the_answer_after_a_newer_initial_greeting() {
+        let output = RefCell::new(Vec::new());
+        let mut bytes = Vec::new();
+        for version in [VERSION + 1, VERSION] {
+            append_frame(
+                &mut bytes,
+                Message::Welcome {
+                    version,
+                    privileged: true,
+                    maximum_data: MAXIMUM_DATA as u16,
+                    services: Services {
+                        file_transfer: true,
+                        debugging: false,
+                    },
+                },
+            );
+        }
+        let session = Session::connect(
+            Transcript {
+                input: Cursor::new(bytes),
+                output: &output,
+            },
+            TransportKind::Serial,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(session.privileged());
+        // connect sends Hello once, not again after skipping the initial greeting.
+        let mut expected = Vec::new();
+        append_frame(
+            &mut expected,
+            Message::Hello {
+                minimum_version: VERSION,
+                maximum_version: VERSION,
+            },
+        );
+        assert_eq!(*output.borrow(), expected);
     }
 
     #[test]
@@ -1051,7 +1359,13 @@ mod tests {
         assert!(bad_reply().list("/image", |_, _| Ok(())).is_err());
         assert!(bad_reply().pull("/image", &mut io::sink(), |_| {}).is_err());
         assert!(bad_reply().remove("/image").is_err());
-        let mut mismatch = accept_responses(&output, &[Message::DataEnd { digest: [0; 32] }]);
+        let mut mismatch = accept_responses(
+            &output,
+            &[Message::DataEnd {
+                algorithm: console_protocol::HashAlgorithm::Sha256,
+                digest: [0; 32],
+            }],
+        );
         assert!(mismatch.pull("/image", &mut io::sink(), |_| {}).is_err());
         assert!(bad_reply().run("program", &[], &mut io::sink()).is_err());
         assert!(bad_reply().run("program", &[""], &mut io::sink()).is_err());
@@ -1138,7 +1452,13 @@ mod tests {
                 .unwrap();
 
             let mut expected = Vec::new();
-            append_frame(&mut expected, Message::Hello { version: VERSION });
+            append_frame(
+                &mut expected,
+                Message::Hello {
+                    minimum_version: VERSION,
+                    maximum_version: VERSION,
+                },
+            );
             append_frame(
                 &mut expected,
                 Message::WriteBegin {
@@ -1150,7 +1470,13 @@ mod tests {
             for chunk in content.chunks(limit) {
                 append_frame(&mut expected, Message::WriteData { data: chunk });
             }
-            append_frame(&mut expected, Message::WriteEnd { digest });
+            append_frame(
+                &mut expected,
+                Message::WriteEnd {
+                    algorithm: console_protocol::HashAlgorithm::Sha256,
+                    digest,
+                },
+            );
             assert_eq!(output.into_inner(), expected);
             assert_eq!(acknowledged, size);
             if transport == TransportKind::Serial {

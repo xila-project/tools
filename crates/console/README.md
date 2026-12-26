@@ -1,6 +1,6 @@
 # xila-tools-console
 
-Host session library for version 3 of the Xila console protocol. A session with
+Host session library for version 4 of the Xila console protocol. A session with
 a responder of another version fails at the greeting. The error gives both
 versions and names the older side.
 
