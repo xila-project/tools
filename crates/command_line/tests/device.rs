@@ -431,6 +431,14 @@ fn push_directory_refuses_other_paths_and_links_before_it_opens_the_port() {
     std::os::unix::fs::symlink("missing", source.join("link")).unwrap();
     failed(push("/temporary/copy"), "not a regular file or a directory");
     fs::remove_file(source.join("link")).unwrap();
+    // Other systems refuse to create this name.
+    #[cfg(target_os = "linux")]
+    {
+        let name: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"a\xff");
+        fs::write(source.join(name), "").unwrap();
+        failed(push("/temporary/copy"), "is not UTF-8");
+        fs::remove_file(source.join(name)).unwrap();
+    }
     failed(push("/temporary/copy"), "Cannot open");
 }
 
