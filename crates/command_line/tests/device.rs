@@ -537,14 +537,7 @@ fn the_command_line_reports_session_errors() {
                 maximum_data: MAXIMUM_DATA as u16,
                 services: Services::default(),
             });
-            responder.expect(Message::Hello {
-                minimum_version: VERSION,
-                maximum_version: VERSION,
-            });
-            responder.send(Message::UnsupportedVersion {
-                minimum_version: VERSION - 1,
-                maximum_version: VERSION - 1,
-            });
+            // Version 3 sends no other answer.
             responder.interrupt();
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });

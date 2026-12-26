@@ -231,6 +231,12 @@ impl<Transport: Read + Write> Session<Transport> {
                     return Ok(());
                 }
                 Ok(Greeting::OtherVersion(version)) => {
+                    // A device greets with its highest version. With an older
+                    // one there is no common version, and version 3 does not
+                    // answer a `Hello` with a range.
+                    if version < VERSION {
+                        return Err(other_version(version, version));
+                    }
                     seen_version = Some((version, version));
                     if skipped >= MAXIMUM_SKIPPED_GREETINGS {
                         return Err(other_version(version, version));
@@ -983,13 +989,15 @@ mod tests {
                     services: Services::default(),
                 },
             );
-            append_frame(
-                &mut bytes,
-                Message::UnsupportedVersion {
-                    minimum_version: version,
-                    maximum_version: version,
-                },
-            );
+            if version > VERSION {
+                append_frame(
+                    &mut bytes,
+                    Message::UnsupportedVersion {
+                        minimum_version: version,
+                        maximum_version: version,
+                    },
+                );
+            }
             let error = Session::accept(Transcript {
                 input: Cursor::new(bytes),
                 output: &output,
@@ -1003,14 +1011,17 @@ mod tests {
                     "The device uses version {version} of the console protocol and this tool uses version {VERSION}. {advice}"
                 )
             );
+            // An older device cannot answer, so the tool sends nothing.
             let mut expected = Vec::new();
-            append_frame(
-                &mut expected,
-                Message::Hello {
-                    minimum_version: VERSION,
-                    maximum_version: VERSION,
-                },
-            );
+            if version > VERSION {
+                append_frame(
+                    &mut expected,
+                    Message::Hello {
+                        minimum_version: VERSION,
+                        maximum_version: VERSION,
+                    },
+                );
+            }
             assert_eq!(*output.borrow(), expected);
         }
     }
