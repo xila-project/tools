@@ -23,15 +23,10 @@ const DIRECTORIES: &[&str] = &[
     "configuration/system/packages/installed",
     "configuration/applications",
     "configuration/shared/applications/shortcuts",
-    "devices/audio",
-    "devices/compute",
-    "devices/graphics",
-    "devices/input",
-    "devices/network",
-    "devices/random",
-    "devices/standard_io",
-    "devices/storage",
-    "devices/time",
+    // Only the mount point: each firmware mounts a file system in RAM on it and
+    // makes the directories of the devices there. In the image, each of them would
+    // take two blocks that no program can see.
+    "devices",
     "applications/executables",
     "applications/libraries",
     "applications/bundles",
@@ -420,6 +415,8 @@ mod tests {
         for directory in DIRECTORIES {
             assert!(path.join(directory).is_dir(), "{directory}");
         }
+        // The mount hides the content of this directory.
+        assert_eq!(fs::read_dir(path.join("devices")).unwrap().count(), 0);
         assert_eq!(
             fs::read(path.join("applications/bundles/dev.xila.pixel-painter/.xila/manifest.json"))
                 .unwrap(),
