@@ -20,7 +20,7 @@ pub use console_protocol::{
 };
 pub use error::Error;
 pub use operation::Password;
-pub use session::{FrameLimit, Options, Session};
+pub use session::{BAUD_RATE, FrameLimit, Options, Session};
 
 #[cfg(test)]
 mod tests;

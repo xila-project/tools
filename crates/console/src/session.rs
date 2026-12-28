@@ -22,6 +22,11 @@ const REPEAT_INTERVAL: Duration = Duration::from_secs(3);
 /// Damaged answers to one request before it fails.
 const MAXIMUM_ATTEMPTS: u8 = 3;
 
+/// Speed of the serial port of each board, in bits per second. Assert DTR and RTS
+/// while the port is open: a USB console sends only while DTR is asserted, and an
+/// ESP32 board resets when only RTS is asserted.
+pub const BAUD_RATE: u32 = 115_200;
+
 /// Longest frame that the connection can carry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameLimit {
@@ -114,6 +119,15 @@ pub struct Session {
     sent: Option<Duration>,
     /// The last sign of the board, or the start of the request.
     heard: Option<Duration>,
+    /// The last answer to the present request or to a `Hello`.
+    answered: Option<Duration>,
+}
+
+impl Drop for Session {
+    /// The caller can stop before it sends a password.
+    fn drop(&mut self) {
+        erase(&mut self.output);
+    }
 }
 
 impl Session {
@@ -136,12 +150,18 @@ impl Session {
             now: Duration::ZERO,
             sent: None,
             heard: None,
+            answered: None,
         }
     }
 
     /// What the board permits, or [`None`] when the session is not open.
     pub fn status(&self) -> Option<Status> {
         self.status
+    }
+
+    /// The time of the last answer of the board. The status was correct at this time.
+    pub fn last_answer(&self) -> Option<Duration> {
+        self.answered
     }
 
     /// Bytes to send, in order.
@@ -553,6 +573,7 @@ impl Session {
             return;
         }
         self.heard = Some(self.now);
+        self.answered = Some(self.now);
         let status = match message {
             Message::Welcome { version, .. } if version != VERSION => {
                 return self.close(Some(other_version(version)), true);
