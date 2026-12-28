@@ -67,16 +67,22 @@ after a prompt that ends with `$ `, and has the rights of this person.
   its last frame is damaged. The device then sends its last answer again, and does not
   start the program a second time. After three repeats that each get a damaged frame
   within 3 seconds, the session closes with `Damaged`. Other damaged frames do not stop
-  the program.
+  the program. One `run` is sent again ten times at most, because the device does not
+  read its input during the program. After that, a correct last frame, `silence` or
+  `interrupt` ends the request.
 - `run` can wait without end in these cases, because no last frame arrives:
   - the device restarts during the program;
   - the last frame is lost without a trace, or the repeat of the request is lost;
-  - damaged frames arrive again and again with less than 3 seconds between them.
+  - damaged frames arrive again and again with less than 3 seconds between them;
+  - the last frame loses its line feed and a long text follows. The two are then one
+    line that is too long, and not a damaged frame.
 
   Give `silence` to `run`: the session then closes with `NoAnswer`. Without it, only
   `interrupt` ends the request.
 - When another responder starts on the console during a program, the session closes with
-  `NoAnswer`. It sends no Control+C, because this would stop the other responder.
+  `NoAnswer`. It sends no Control+C, because this would stop the other responder. If the
+  greeting of this responder is damaged, the session cannot recognize it: it sends `run`
+  again, and the program can start a second time.
 - The session overwrites the content of `write` at the end of the request. The SHA-256
   library keeps a copy of the last bytes, at most 63, in memory that is free. This can
   be a complete small file, for example one with a password of a network.

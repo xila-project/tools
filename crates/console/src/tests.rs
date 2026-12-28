@@ -888,6 +888,56 @@ fn damage_that_answers_no_repeat_does_not_stop_a_program() {
     });
 }
 
+/// The board does not read the repeats while the program runs.
+#[test]
+fn noise_does_not_fill_the_input_of_the_console() {
+    let run = Message::Run {
+        path: "package",
+        arguments: "",
+    };
+    let exited = Message::Exited {
+        status: 0,
+        output_size: 4,
+    };
+    let noise = |board: &mut Board, expected: usize| {
+        let mut repeats = 0;
+        for _ in 0..85 {
+            board.wait(4);
+            board.damaged_answer(Message::Data { data: b"Noise" });
+            board.wait(3);
+            if repeats < expected {
+                board.expect(run);
+                repeats += 1;
+            }
+            assert_eq!(board.output(), b"");
+        }
+    };
+    let limit = Some(Duration::from_secs(600));
+    let mut board = Board::open(SessionState::Privileged);
+    // The limit is for one request.
+    for _ in 0..2 {
+        board.session.run("package", &[], limit).unwrap();
+        board.expect(run);
+        board.answer(Message::Done);
+        noise(&mut board, 10);
+        // An answer in between does not permit more repeats.
+        board.answer(Message::Data { data: b"Text" });
+        board.expect_event(Event::Output(b"Text".to_vec()));
+        noise(&mut board, 0);
+        board.answer(exited);
+        board.expect_answer(Answer::Exited {
+            status: 0,
+            is_output_complete: true,
+        });
+    }
+    board.session.run("package", &[], limit).unwrap();
+    board.expect(run);
+    board.answer(Message::Done);
+    noise(&mut board, 10);
+    board.wait(5);
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
 /// A responder that starts later does not know the number of the request.
 #[test]
 fn a_new_responder_does_not_start_the_program_again() {

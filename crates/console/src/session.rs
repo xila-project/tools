@@ -24,6 +24,9 @@ const REPEAT_INTERVAL: Duration = Duration::from_secs(3);
 const LATE: Duration = Duration::from_secs(1);
 /// Damaged answers to one request before it fails.
 const MAXIMUM_ATTEMPTS: u8 = 3;
+/// Repeats of one `Run`. The board does not read them while the program runs, so each
+/// one stays in the input of the console, at most 256 bytes with `FrameLimit::Short`.
+const MAXIMUM_RUN_REPEATS: u8 = 10;
 
 /// Speed of the serial port of each board, in bits per second. Assert DTR and RTS
 /// while the port is open: a USB console sends only while DTR is asserted, and an
@@ -118,6 +121,8 @@ pub struct Session {
     /// again, because each program can write such a frame.
     damaged: Option<Duration>,
     attempts: u8,
+    /// Repeats of the present `Run`.
+    run_repeats: u8,
     now: Duration,
     /// The last request. [`None`] until the caller gives the time.
     sent: Option<Duration>,
@@ -153,6 +158,7 @@ impl Session {
             start: Start::default(),
             damaged: None,
             attempts: 0,
+            run_repeats: 0,
             now: Duration::ZERO,
             sent: None,
             heard: None,
@@ -535,6 +541,7 @@ impl Session {
         }
         self.operation = Some(operation);
         self.attempts = 0;
+        self.run_repeats = 0;
         self.heard = None;
         self.is_postponed = false;
         self.send_new();
@@ -577,6 +584,12 @@ impl Session {
             self.repeat_long_answer();
         } else {
             if matches!(self.operation, Some(Operation::Run { .. })) {
+                if self.run_repeats == MAXIMUM_RUN_REPEATS {
+                    // The time limit of the caller decides.
+                    self.damaged = None;
+                    return;
+                }
+                self.run_repeats += 1;
                 // The board answers a repeat at once. Later damage has another reason,
                 // for example a program that writes to the console.
                 let deadline = sent.map(|sent| sent + REPEAT_INTERVAL);
