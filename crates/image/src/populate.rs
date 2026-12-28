@@ -2,7 +2,7 @@ use crate::Result;
 use crate::source::{Directory, Entry};
 use file_system::{
     AccessFlags, AttributeFlags, Attributes, BaseOperations, Context, FileSystemOperations, Kind,
-    Permissions,
+    Permissions, SynchronousOperations,
 };
 use std::{fs, io::Read};
 const BUFFER_SIZE: usize = 4096;
