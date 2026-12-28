@@ -849,6 +849,80 @@ fn a_damaged_exit_status_is_sent_again() {
     board.expect_close(Some(Error::Damaged), true);
 }
 
+/// An installation can be silent while another program writes to the console.
+#[test]
+fn damage_that_answers_no_repeat_does_not_stop_a_program() {
+    let run = Message::Run {
+        path: "package",
+        arguments: "",
+    };
+    let limit = Some(Duration::from_secs(300));
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.run("package", &[], limit).unwrap();
+    board.expect(run);
+    board.answer(Message::Done);
+    for _ in 0..10 {
+        board.wait(20);
+        board.damaged_answer(Message::Data { data: b"Noise" });
+        board.wait(3);
+        board.expect(run);
+        board.expect_silence();
+    }
+    // A long line of the log is no frame of the answer.
+    for _ in 0..5 {
+        board.receive(&[b'a'; 1000]);
+        board.receive(b"\n");
+        while let Some(event) = board.session.next_event() {
+            assert!(matches!(event, Event::Text(_)));
+        }
+        board.wait(4);
+        assert_eq!(board.output(), b"");
+    }
+    board.answer(Message::Exited {
+        status: 0,
+        output_size: 0,
+    });
+    board.expect_answer(Answer::Exited {
+        status: 0,
+        is_output_complete: true,
+    });
+}
+
+/// A responder that starts later does not know the number of the request.
+#[test]
+fn a_new_responder_does_not_start_the_program_again() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.run("package", &[], None).unwrap();
+    board.expect(Message::Run {
+        path: "package",
+        arguments: "",
+    });
+    board.answer(Message::Done);
+    board.damaged_answer(Message::Data { data: b"Lost" });
+    board.receive(&line(0, &welcome(SessionState::Privileged)));
+    board.expect_close(Some(Error::NoAnswer), false);
+}
+
+/// The end of the answer can be lost without a damaged frame.
+#[test]
+fn an_answer_without_its_end_is_read_three_times() {
+    let mut board = Board::open(SessionState::Privileged);
+    let list = Message::List { path: "/" };
+    let entry = Message::Entry {
+        kind: EntryKind::File,
+        size: 1,
+        name: "name",
+    };
+    board.session.list("/").unwrap();
+    for _ in 0..3 {
+        board.expect(list);
+        board.wait(1);
+        board.answer(entry);
+        board.wait(3);
+    }
+    board.expect_event(Event::Failed(Error::Damaged));
+}
+
 /// Each program can write such a frame to the console.
 #[test]
 fn a_damaged_frame_does_not_postpone_the_time_limit() {
@@ -981,10 +1055,13 @@ fn a_late_call_waits_for_the_answer_before_the_session_closes() {
         board.answer(Message::Done);
         board.wait(1000);
         board.expect_silence();
+        // The program can be silent for the complete limit again.
         assert_eq!(
             board.session.next_deadline(),
-            Some(board.now + Duration::from_secs(3))
+            Some(board.now + Duration::from_secs(20))
         );
+        board.wait(19);
+        board.expect_silence();
         if answers {
             // The program has the complete time limit again.
             board.answer(Message::Data { data: b"Working\n" });
@@ -1009,6 +1086,8 @@ fn a_late_call_waits_for_the_answer_before_the_session_closes() {
     board.session.remove("/file").unwrap();
     board.expect(Message::Remove { path: "/file" });
     board.wait(1000);
+    assert_eq!(board.output(), b"");
+    board.wait(3);
     board.expect(Message::Remove { path: "/file" });
     board.answer(Message::Done);
     board.expect_answer(Answer::Done);

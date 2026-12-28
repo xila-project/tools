@@ -65,13 +65,23 @@ after a prompt that ends with `$ `, and has the rights of this person.
   is sent. A list has the same limit for the memory of its entries.
 - A request that is lost is sent again after 3 seconds. `run` is sent again only when
   its last frame is damaged. The device then sends its last answer again, and does not
-  start the program a second time. After three repeats without a correct frame, the
-  session closes with `Damaged`.
-- A device that restarts during a program sends no answer to `run`. Give `silence` to
-  `run`: the session then closes with `NoAnswer`. Without it, only `interrupt` ends the
-  request.
+  start the program a second time. After three repeats that each get a damaged frame
+  within 3 seconds, the session closes with `Damaged`. Other damaged frames do not stop
+  the program.
+- `run` can wait without end in these cases, because no last frame arrives:
+  - the device restarts during the program;
+  - the last frame is lost without a trace, or the repeat of the request is lost;
+  - damaged frames arrive again and again with less than 3 seconds between them.
+
+  Give `silence` to `run`: the session then closes with `NoAnswer`. Without it, only
+  `interrupt` ends the request.
+- When another responder starts on the console during a program, the session closes with
+  `NoAnswer`. It sends no Control+C, because this would stop the other responder.
+- The session overwrites the content of `write` at the end of the request. The SHA-256
+  library keeps a copy of the last bytes, at most 63, in memory that is free. This can
+  be a complete small file, for example one with a password of a network.
 - When `advance` comes more than one second late, for example after the computer slept,
-  the session waits 3 more seconds for an answer before it closes.
+  the time limit starts again. This occurs one time until the device sends a frame.
 - If the answer to `run` is lost, the session closes with `NoAnswer`, although the
   program can run. It sends Control+C first.
 - A damaged or lost frame of the output of a program leaves a gap. `Exited` then has

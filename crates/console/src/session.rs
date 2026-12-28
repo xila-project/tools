@@ -291,6 +291,9 @@ impl Session {
     /// time `silence`, or when the board does not confirm the start of the program.
     /// Other console text, for example the log, does not restart this time.
     ///
+    /// The session also closes with this error, and without Control+C, when another
+    /// responder starts on the console.
+    ///
     /// The board sends nothing when it restarts during the program. Without
     /// `silence`, only [`Self::interrupt`] ends the request then.
     pub fn run(
@@ -346,8 +349,13 @@ impl Session {
                 Some(Received::Line {
                     frame: Some(Err(_)),
                     ..
-                })
-                | Some(Received::Overflow) => self.damaged = Some(now),
+                }) => self.damaged = Some(now),
+                Some(Received::Overflow) => {
+                    // A program can write a long line, and its last frame is short.
+                    if !matches!(self.operation, Some(Operation::Run { started: true, .. })) {
+                        self.damaged = Some(now);
+                    }
+                }
                 Some(Received::Line { text, frame: None }) => {
                     self.receive_text(text, byte == b'\n');
                 }
@@ -394,7 +402,7 @@ impl Session {
         {
             if is_late && !self.is_postponed {
                 self.is_postponed = true;
-                self.heard = Some((now + REPEAT_INTERVAL).saturating_sub(timeout));
+                self.heard = Some(now);
                 return;
             }
             // Without an answer to `End`, the session is over too.
@@ -556,15 +564,25 @@ impl Session {
     }
 
     fn repeat(&mut self) {
-        self.sent = Some(self.now);
+        let sent = self.sent.replace(self.now);
         // The caller did not send the last request yet.
         if !self.output.is_empty() {
             return;
+        }
+        if self.answered > sent {
+            // The answer started, and its end was lost.
+            self.damaged = Some(self.now);
         }
         if self.operation.as_mut().is_some_and(Operation::restart) {
             self.repeat_long_answer();
         } else {
             if matches!(self.operation, Some(Operation::Run { .. })) {
+                // The board answers a repeat at once. Later damage has another reason,
+                // for example a program that writes to the console.
+                let deadline = sent.map(|sent| sent + REPEAT_INTERVAL);
+                if self.damaged > deadline {
+                    self.attempts = 0;
+                }
                 self.attempts += 1;
                 if self.attempts > MAXIMUM_ATTEMPTS {
                     return self.close(Some(Error::Damaged), true);
@@ -597,6 +615,14 @@ impl Session {
         // The terminal can send a request back.
         if message.is_request() {
             return;
+        }
+        if number == NO_REQUEST
+            && matches!(message, Message::Welcome { .. })
+            && matches!(self.operation, Some(Operation::Run { .. }))
+        {
+            // Another responder started. It does not know the number of the request,
+            // so a repeat could start the program again.
+            return self.close(Some(Error::NoAnswer), false);
         }
         // A late answer must not postpone the time limit of the present request.
         let is_greeting = number == NO_REQUEST && matches!(self.operation, Some(Operation::Open));
