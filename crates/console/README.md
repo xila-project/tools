@@ -62,9 +62,16 @@ after a prompt that ends with `$ `, and has the rights of this person.
   terminal.
 - `read` keeps the complete file in memory. `Options::maximum_size` is its limit,
   16 MiB by default. A larger file gives the error `TooLarge` before its content
-  is sent.
-- A request that is lost is sent again after 3 seconds. `run` is never sent again,
-  because a program could then run two times.
+  is sent. A list has the same limit for the memory of its entries.
+- A request that is lost is sent again after 3 seconds. `run` is sent again only when
+  its last frame is damaged. The device then sends its last answer again, and does not
+  start the program a second time. After three repeats without a correct frame, the
+  session closes with `Damaged`.
+- A device that restarts during a program sends no answer to `run`. Give `silence` to
+  `run`: the session then closes with `NoAnswer`. Without it, only `interrupt` ends the
+  request.
+- When `advance` comes more than one second late, for example after the computer slept,
+  the session waits 3 more seconds for an answer before it closes.
 - If the answer to `run` is lost, the session closes with `NoAnswer`, although the
   program can run. It sends Control+C first.
 - A damaged or lost frame of the output of a program leaves a gap. `Exited` then has

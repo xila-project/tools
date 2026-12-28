@@ -793,6 +793,111 @@ fn an_output_with_a_damaged_or_lost_frame_is_not_complete() {
     }
 }
 
+/// The board sends the last frame again, and does not start the program again.
+#[test]
+fn a_damaged_exit_status_is_sent_again() {
+    let mut board = Board::open(SessionState::Privileged);
+    let run = Message::Run {
+        path: "package",
+        arguments: "",
+    };
+    let exited = Message::Exited {
+        status: 7,
+        output_size: 4,
+    };
+    board.session.run("package", &[], None).unwrap();
+    board.expect(run);
+    let number = board.number;
+    board.answer(Message::Done);
+    // A frame after the damaged one shows that the program continues.
+    board.damaged_answer(Message::Data { data: b"Lost" });
+    board.wait(2);
+    board.answer(Message::Data { data: b"Last" });
+    board.expect_event(Event::Output(b"Last".to_vec()));
+    board.wait(100);
+    assert_eq!(board.output(), b"");
+
+    for _ in 0..3 {
+        board.damaged_answer(exited);
+        assert_eq!(
+            board.session.next_deadline(),
+            Some(board.now + Duration::from_secs(3))
+        );
+        board.wait(3);
+        board.expect(run);
+        assert_eq!(board.number, number);
+        // The program can still run: do not fill the input of the console.
+        board.wait(100);
+        assert_eq!(board.output(), b"");
+    }
+    board.answer(exited);
+    board.expect_answer(Answer::Exited {
+        status: 7,
+        is_output_complete: true,
+    });
+
+    board.session.run("package", &[], None).unwrap();
+    board.expect(run);
+    board.answer(Message::Done);
+    for _ in 0..3 {
+        board.damaged_answer(exited);
+        board.wait(3);
+        board.expect(run);
+    }
+    board.damaged_answer(exited);
+    board.wait(3);
+    board.expect_close(Some(Error::Damaged), true);
+}
+
+/// Each program can write such a frame to the console.
+#[test]
+fn a_damaged_frame_does_not_postpone_the_time_limit() {
+    let mut board = Board::open(SessionState::Privileged);
+    let limit = Duration::from_secs(10);
+    board.session.run("server", &[], Some(limit)).unwrap();
+    board.expect(Message::Run {
+        path: "server",
+        arguments: "",
+    });
+    board.answer(Message::Done);
+    for _ in 0..9 {
+        board.wait(1);
+        board.damaged_answer(Message::Data { data: b"Output" });
+        board.expect_silence();
+    }
+    board.wait(1);
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
+/// A board cannot fill the memory of the host.
+#[test]
+fn a_list_has_a_largest_size() {
+    let entry = Message::Entry {
+        kind: EntryKind::File,
+        size: 1,
+        name: "name",
+    };
+    let list = Message::List { path: "/" };
+    let maximum_size = 2 * (size_of::<Entry>() as u64 + 4);
+    let options = Options {
+        maximum_size,
+        ..Options::default()
+    };
+    let mut board = Board::open_with(SessionState::Privileged, options);
+    board.session.list("/").unwrap();
+    board.expect(list);
+    // The limit is for one answer, and not for each attempt together.
+    board.answer(entry);
+    board.damaged_answer(entry);
+    board.answer(Message::Done);
+    board.expect(list);
+    board.answer(entry);
+    board.answer(entry);
+    board.expect_silence();
+    board.answer(entry);
+    board.expect_close(Some(Error::TooLarge), true);
+}
+
 /// A log line does not show that the board received the request.
 #[test]
 fn a_lost_run_ends_the_session() {
@@ -854,8 +959,59 @@ fn a_lost_request_is_sent_again_with_its_number() {
     board.wait(3);
     board.expect(Message::List { path: "/" });
     assert_eq!(board.number, number + 1);
-    board.wait(7);
+    for seconds in [3, 3, 1] {
+        board.wait(seconds);
+    }
     board.expect_event(Event::Closed(Some(Error::NoAnswer)));
+}
+
+/// The computer slept, and the answer waits at the port.
+#[test]
+fn a_late_call_waits_for_the_answer_before_the_session_closes() {
+    let mut board = Board::open(SessionState::Privileged);
+    for answers in [true, false] {
+        board
+            .session
+            .run("server", &[], Some(Duration::from_secs(20)))
+            .unwrap();
+        board.expect(Message::Run {
+            path: "server",
+            arguments: "",
+        });
+        board.answer(Message::Done);
+        board.wait(1000);
+        board.expect_silence();
+        assert_eq!(
+            board.session.next_deadline(),
+            Some(board.now + Duration::from_secs(3))
+        );
+        if answers {
+            // The program has the complete time limit again.
+            board.answer(Message::Data { data: b"Working\n" });
+            board.expect_event(Event::Output(b"Working\n".to_vec()));
+            board.wait(19);
+            board.answer(Message::Exited {
+                status: 0,
+                output_size: 8,
+            });
+            board.expect_answer(Answer::Exited {
+                status: 0,
+                is_output_complete: true,
+            });
+        }
+    }
+    // Each call is late in a page in the background. The session waits one time only.
+    board.wait(60);
+    board.expect_close(Some(Error::NoAnswer), true);
+
+    // The board can have forgotten the session, so the request goes again.
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    board.wait(1000);
+    board.expect(Message::Remove { path: "/file" });
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Done);
 }
 
 /// The device answers the request and its repeat.
@@ -972,7 +1128,9 @@ fn a_session_without_requests_stays_open() {
     board.expect_event(Event::Failed(Error::NotPermitted));
     board.wait(3);
     board.expect(operation::HELLO);
-    board.wait(10);
+    for seconds in [3, 3, 3, 1] {
+        board.wait(seconds);
+    }
     board.expect_close(Some(Error::NoAnswer), true);
     // The page can try again.
     board.session.open().unwrap();

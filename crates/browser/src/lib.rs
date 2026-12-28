@@ -199,7 +199,8 @@ impl ConsoleSession {
     /// Run a program: a name in `/applications/executables`, or an absolute path.
     ///
     /// The session closes with `no-answer` after `silenceTimeout` milliseconds without
-    /// output. Without this value, the program has no limit.
+    /// output. Without this value, the program has no limit, and only `interrupt` ends the
+    /// request after a restart of the board.
     pub fn run(
         &mut self,
         path: &str,

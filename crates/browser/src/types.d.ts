@@ -140,6 +140,6 @@ export interface Options {
   readonly frames?: "short" | "long" | undefined;
   /** Milliseconds without an answer before `no-answer`. 10,000 by default. */
   readonly answerTimeout?: number | undefined;
-  /** Largest file that `read` accepts, in bytes. 16 MiB by default. */
+  /** Largest file or list that the session accepts, in bytes. 16 MiB by default. */
   readonly maximumSize?: number | undefined;
 }
