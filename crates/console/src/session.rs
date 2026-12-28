@@ -488,14 +488,14 @@ impl Session {
     }
 
     fn send(&mut self) {
-        let Some(operation) = &self.operation else {
-            return;
-        };
         let mut line = [0; MAXIMUM_LINE];
         // `check` accepted the request, and its other messages are shorter.
-        if let Ok(length) = encode_frame(self.number, &operation.message(), &mut line) {
-            self.output.extend_from_slice(&line[..length]);
-        }
+        let length = self
+            .operation
+            .as_ref()
+            .and_then(|operation| encode_frame(self.number, &operation.message(), &mut line).ok());
+        self.output
+            .extend_from_slice(&line[..length.unwrap_or_default()]);
         erase(&mut line);
     }
 

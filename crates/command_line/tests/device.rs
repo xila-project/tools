@@ -718,28 +718,40 @@ fn password_file(directory: &std::path::Path) -> (String, String) {
 }
 
 #[test]
-fn identify_needs_no_account() {
+fn identify_shows_the_device_and_the_state_of_the_session() {
     let (mut responder, _terminal, port) = pseudo_terminal();
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            responder.greet_at_login(SessionState::SignInRequired);
-            responder.expect(Message::Describe);
-            for (identifier, value) in [
-                (property::BOARD, "test-board"),
-                (property::FLASH_LAYOUT, "sha256:00"),
-            ] {
-                responder.send(Message::Property { identifier, value });
-            }
-            responder.send(Message::Done);
-            responder.end();
-            responder
+    for (state, text) in [
+        (SessionState::AccountRequired, "no account exists"),
+        (SessionState::SignInRequired, "nobody is logged in"),
+        (
+            SessionState::Disabled,
+            "management sessions are not allowed",
+        ),
+        (SessionState::Unprivileged, "read only"),
+        (SessionState::Privileged, "all rights"),
+    ] {
+        responder = thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                responder.greet_at_login(state);
+                responder.expect(Message::Describe);
+                for (identifier, value) in [
+                    (property::BOARD, "test-board"),
+                    (property::FLASH_LAYOUT, "sha256:00"),
+                ] {
+                    responder.send(Message::Property { identifier, value });
+                }
+                responder.send(Message::Done);
+                responder.end();
+                responder
+            });
+            let output = successful(device(&port, &["identify"]));
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("board\ttest-board\nflash layout\tsha256:00\nsession\t{text}\n")
+            );
+            worker.join().unwrap()
         });
-        let output = successful(device(&port, &["identify"]));
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            "board\ttest-board\nflash layout\tsha256:00\nsession\tnobody is logged in\n"
-        );
-    });
+    }
 }
 
 #[test]
@@ -802,6 +814,128 @@ fn a_host_signs_in_and_allows_management_sessions() {
         assert!(!String::from_utf8_lossy(&output.stderr).contains(password.as_str()));
         failed(output, "Sign-in failed.");
         worker.join().unwrap();
+    });
+}
+
+/// `xila device` with `terminal` as its controlling terminal, or without one.
+fn device_with_terminal(terminal: Option<&TTYPort>, port: &str, arguments: &[&str]) -> Child {
+    let device = device_command(port, arguments);
+    let mut command = Command::new("setsid");
+    command.arg("--wait").stdin(Stdio::null());
+    if let Some(terminal) = terminal {
+        let terminal = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(terminal.name().unwrap());
+        command.arg("--ctty").stdin(terminal.unwrap());
+    }
+    command.arg(device.get_program()).args(device.get_args());
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Type `password` after `prompt`, when the terminal does not show it. Return
+/// the text of the terminal.
+fn type_password(person: &mut TTYPort, terminal: &TTYPort, prompt: &str, password: &str) -> String {
+    let mut text = Vec::new();
+    while !text.ends_with(prompt.as_bytes()) {
+        let mut byte = [0];
+        person.read_exact(&mut byte).unwrap();
+        text.extend(byte);
+    }
+    while terminal_settings(terminal).c_lflag & libc::ECHO != 0 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    person
+        .write_all(format!("{password}\n").as_bytes())
+        .unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+#[test]
+fn a_person_types_a_new_password_two_times() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (password, _) = password_file(scratch.path());
+    let (mut person, terminal) = TTYPort::pair().unwrap();
+    person.set_timeout(Duration::from_secs(10)).unwrap();
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let create = ["create-first-account", "alice"];
+    let mut enter = |second: &str| {
+        let child = device_with_terminal(Some(&terminal), &port, &create);
+        let prompt = "Password of alice on the device: ";
+        let mut text = type_password(&mut person, &terminal, prompt, &password);
+        text += &type_password(&mut person, &terminal, "Password of alice again: ", second);
+        assert!(!text.contains(&password));
+        child
+    };
+    let child = enter("another");
+    failed(
+        child.wait_with_output().unwrap(),
+        "The two passwords are different.",
+    );
+    let child = enter(&password);
+    for _ in 0..2 {
+        responder.greet_at_login(SessionState::AccountRequired);
+    }
+    responder.expect(Message::CreateFirstAccount {
+        user_name: "alice",
+        password: Password(&password),
+    });
+    responder.send(welcome(SessionState::Disabled));
+    responder.end();
+    successful(child.wait_with_output().unwrap());
+}
+
+/// For example in a scheduled task.
+#[test]
+fn a_password_needs_a_terminal_or_a_file() {
+    let child = device_with_terminal(None, "missing", &["--user", "alice", "enable"]);
+    failed(
+        child.wait_with_output().unwrap(),
+        "Without a terminal, use `--password-file`.",
+    );
+}
+
+/// Another person creates the account between the two answers of the device.
+#[test]
+fn a_first_account_that_exists_now_stops_the_command() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (_, file) = password_file(scratch.path());
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet_at_login(SessionState::AccountRequired);
+            responder.greet_at_login(SessionState::SignInRequired);
+            responder.interrupt();
+        });
+        let create = ["--password-file", &file, "create-first-account", "alice"];
+        failed(
+            device(&port, &create),
+            "The session does not permit this request.",
+        );
+    });
+}
+
+/// A serial bridge loses characters of a longer line.
+#[test]
+fn a_serial_line_refuses_credentials_that_need_a_long_frame() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (password, file) = password_file(scratch.path());
+    fs::write(&file, password.repeat(200 / password.len() + 1)).unwrap();
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet_at_login(SessionState::SignInRequired);
+            responder.interrupt();
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_xila"))
+            .args(["device", "--port", &port, "--timeout", "2"])
+            .args(["--user", "alice", "--password-file", &file, "enable"])
+            .output();
+        failed(output.unwrap(), "are too long for this connection");
     });
 }
 

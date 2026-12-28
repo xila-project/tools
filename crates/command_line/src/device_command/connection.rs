@@ -99,13 +99,6 @@ impl Connection {
             }
             // The port returns after a short time when nothing arrives.
             match self.port.read(&mut buffer) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "The device closed the connection.",
-                    )
-                    .into());
-                }
                 Ok(count) => self.session.receive(&buffer[..count], self.start.elapsed()),
                 Err(error)
                     if matches!(

@@ -130,7 +130,7 @@ impl Operation {
     /// The message that waits for an answer.
     pub(crate) fn message(&self) -> Message<'_> {
         match self {
-            Self::Open | Self::KeepOpen | Self::SignIn { greeted: false, .. } => HELLO,
+            Self::SignIn { greeted: false, .. } => HELLO,
             _ => self.largest_message(),
         }
     }

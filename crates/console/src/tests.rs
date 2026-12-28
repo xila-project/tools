@@ -198,7 +198,14 @@ fn a_session_describes_the_board_and_signs_in() {
     board.expect(Message::Describe);
     for (identifier, value) in [
         (property::BOARD, "test-board"),
+        (property::VERSION, "0.1.0"),
+        (property::COMMIT, "0123abc"),
+        (property::BUILD_DATE, "2026-12-28"),
+        (property::TARGET, "test-target"),
+        (property::FLASH_LAYOUT, "sha256:00"),
+        (property::LOCALE, "fr"),
         (property::STORAGE_SIZE, "4096"),
+        (property::STORAGE_FREE, "1024"),
         (200, "of a newer board"),
     ] {
         board.answer(Message::Property { identifier, value });
@@ -206,8 +213,14 @@ fn a_session_describes_the_board_and_signs_in() {
     board.answer(Message::Done);
     board.expect_answer(Answer::Identity(Identity {
         board: Some("test-board".into()),
+        version: Some("0.1.0".into()),
+        commit: Some("0123abc".into()),
+        build_date: Some("2026-12-28".into()),
+        target: Some("test-target".into()),
+        flash_layout: Some("sha256:00".into()),
+        locale: Some("fr".into()),
         storage_size: Some(4096),
-        ..Identity::default()
+        storage_free: Some(1024),
     }));
 
     let password = password(20);
@@ -516,7 +529,9 @@ fn a_damaged_file_is_read_again() {
     board.answer(Message::Data { data: b"abc" });
     board.expect_event(Event::Progress(3));
     board.damaged_answer(Message::Data { data: b"def" });
-    // The session waits for the end of the answer.
+    // The session waits for the end of the answer, and does not count the rest.
+    board.answer(Message::Data { data: b"ghi" });
+    board.expect_silence();
     assert_eq!(board.output(), b"");
     board.answer(data_end(b"abcdef"));
     board.expect(Message::Read { path: "/file" });
@@ -545,6 +560,40 @@ fn a_damaged_file_is_read_again() {
     board.expect(operation::HELLO);
 }
 
+/// Lost bytes can join two frames to a line that is too long.
+#[test]
+fn a_line_that_is_too_long_is_damage() {
+    let mut board = Board::open(SessionState::Unprivileged);
+    board.session.read("/file").unwrap();
+    board.measure("/file", 512);
+    board.expect(Message::Read { path: "/file" });
+    let frame = line(board.number, &Message::Data { data: &[7; 512] });
+    board.receive(&frame[..frame.len() - 1]);
+    board.receive(&frame[1..]);
+    board.answer(data_end(&[7; 512]));
+    board.expect_silence();
+    board.expect(Message::Read { path: "/file" });
+}
+
+/// The board can restart with other firmware during the answer.
+#[test]
+fn a_damaged_description_is_read_again_from_its_start() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    board.session.describe().unwrap();
+    let property = |identifier, value| Message::Property { identifier, value };
+    board.expect(Message::Describe);
+    board.answer(property(property::COMMIT, "0123abc"));
+    board.damaged_answer(property(property::BOARD, "test-board"));
+    board.answer(Message::Done);
+    board.expect(Message::Describe);
+    board.answer(property(property::BOARD, "test-board"));
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Identity(Identity {
+        board: Some("test-board".into()),
+        ..Identity::default()
+    }));
+}
+
 #[test]
 fn the_caller_limits_the_size_of_a_file() {
     let options = Options {
@@ -560,6 +609,12 @@ fn the_caller_limits_the_size_of_a_file() {
     board.measure("/device", 0);
     board.expect(Message::Read { path: "/device" });
     board.answer(Message::Data { data: b"123456" });
+    board.expect_close(Some(Error::TooLarge), true);
+
+    let mut board = Board::open_with(SessionState::Privileged, options);
+    board.session.screenshot().unwrap();
+    board.expect(Message::DebugRequest(Request::Screenshot));
+    board.answer(Message::DebugResponse(Response::Data(b"123456")));
     board.expect_close(Some(Error::TooLarge), true);
 }
 
@@ -718,6 +773,38 @@ fn a_lost_request_is_sent_again_with_its_number() {
     board.expect_event(Event::Closed(Some(Error::NoAnswer)));
 }
 
+/// The device answers the request and its repeat.
+#[test]
+fn a_second_answer_has_no_effect() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    board.wait(3);
+    board.expect(Message::Remove { path: "/file" });
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Done);
+    board.answer(Message::Done);
+    board.expect_silence();
+    assert_eq!(board.output(), b"");
+}
+
+/// The caller sets its timer with this time.
+#[test]
+fn the_deadline_is_the_next_repeat_or_the_time_limit() {
+    let seconds = |seconds| Some(Duration::from_secs(seconds));
+    let mut board = Board::open(SessionState::Privileged);
+    board.wait(2);
+    board.session.remove("/file").unwrap();
+    // The session does not know yet when the caller sends the request.
+    assert_eq!(board.session.next_deadline(), seconds(2));
+    for repeat in [5, 8, 11, 12] {
+        board.expect(Message::Remove { path: "/file" });
+        assert_eq!(board.session.next_deadline(), seconds(repeat));
+        board.wait(if repeat < 12 { 3 } else { 1 });
+    }
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
 /// The repeat waits while the connection is slow.
 #[test]
 fn a_request_that_is_not_sent_yet_is_not_repeated() {
@@ -812,6 +899,15 @@ fn the_end_needs_no_answer() {
     board.expect(Message::End);
     board.wait(3);
     board.expect_close(None, false);
+
+    // The console then belongs to the prompt of the board.
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.end().unwrap();
+    board.expect(Message::End);
+    let mut bytes = line(board.number, &Message::Done);
+    bytes.extend(b"User name: \r\n");
+    board.receive(&bytes);
+    board.expect_close(None, false);
 }
 
 impl Board {
@@ -845,7 +941,7 @@ fn a_logged_in_person_gives_the_rights() {
 #[test]
 fn a_refused_start_gives_the_last_console_line() {
     // The shell can break the command into rows.
-    for echo in ["transfer serve\r\n", "transfer\r\n serve\r\n"] {
+    for echo in ["transfer serve\r\n\r\n", "transfer\r\n serve\r\n"] {
         let mut board = Board::new(Options::default());
         board.start_in_shell();
         board.receive(echo.as_bytes());
@@ -860,10 +956,13 @@ fn a_refused_start_gives_the_last_console_line() {
         assert_eq!(board.output(), b"");
     }
 
-    // The responder does not start, and the shell does not show its prompt.
+    // The responder does not start, and the shell shows its prompt without a reason.
     let mut board = Board::new(Options::default());
     board.start_in_shell();
-    board.wait(10);
+    board.receive(b"transfer serve\r\nroot@xila:/$ ");
+    board.wait(9);
+    board.expect_event(Event::Text(b"root@xila:/$ \x1b7transfer serve\n".to_vec()));
+    board.wait(1);
     board.expect_close(Some(Error::NoAnswer), true);
 }
 
@@ -881,6 +980,31 @@ fn a_silent_board_receives_only_hello() {
 }
 
 #[test]
+fn a_board_can_refuse_the_opening() {
+    let mut board = Board::new(Options::default());
+    board.expect(operation::HELLO);
+    // Without the number of a request, only a greeting has a meaning.
+    board.receive(&line(NO_REQUEST, &failure(FailureCode::Failed)));
+    board.expect_silence();
+    board.answer(failure(FailureCode::Failed));
+    board.expect_close(Some(refused(FailureCode::Failed)), false);
+}
+
+/// A later version of the board can have more messages.
+#[test]
+fn an_unknown_message_is_not_an_answer() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    let mut payload = vec![board.number, 0xff];
+    payload.extend(console_protocol::crc32(&payload).to_le_bytes());
+    board.receive(format!("~XC{}\n", STANDARD.encode(payload)).as_bytes());
+    board.expect_silence();
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Done);
+}
+
+#[test]
 fn another_version_names_the_older_side() {
     let unsupported = |version| Message::UnsupportedVersion {
         minimum_version: version,
@@ -890,10 +1014,18 @@ fn another_version_names_the_older_side() {
         (VERSION - 1, Error::DeviceOlder),
         (VERSION + 1, Error::HostOlder),
     ] {
-        let mut board = Board::new(Options::default());
-        board.expect(operation::HELLO);
-        board.answer(unsupported(version));
-        board.expect_close(Some(error), false);
+        let welcome = Message::Welcome {
+            version,
+            state: SessionState::SignInRequired,
+            maximum_data: MAXIMUM_DATA as u16,
+            services: Services::default(),
+        };
+        for answer in [unsupported(version), welcome] {
+            let mut board = Board::new(Options::default());
+            board.expect(operation::HELLO);
+            board.answer(answer);
+            board.expect_close(Some(error.clone()), false);
+        }
     }
     // The greeting of version 4 has no number.
     let mut board = Board::new(Options::default());
@@ -931,4 +1063,67 @@ fn each_byte_can_arrive_alone() {
     }
     board.expect_event(Event::Progress(3));
     board.expect_answer(Answer::Content(b"abc".to_vec()));
+}
+
+/// `xila device` shows these texts.
+#[test]
+fn each_error_tells_the_person_what_to_do() {
+    for (error, text) in [
+        (Error::Busy, "Another request is in progress."),
+        (Error::Closed, "The session is closed."),
+        (
+            Error::NotPermitted,
+            "The session does not permit this request.",
+        ),
+        (
+            Error::InvalidArgument,
+            "A path, a mode or an argument is not valid.",
+        ),
+        (
+            Error::TooLong,
+            "The request exceeds the frame limit. Use a shorter device path or fewer arguments.",
+        ),
+        (
+            Error::CredentialsTooLong,
+            "The user name and the password are too long for this connection. Log in on the device console.",
+        ),
+        // The device already names the problem of a sign-in.
+        (refused(FailureCode::AuthenticationFailed), "Reason."),
+        (
+            refused(FailureCode::PermissionDenied),
+            "Permission denied: Reason.",
+        ),
+        (refused(FailureCode::NotFound), "NotFound: Reason."),
+        (
+            Error::Damaged,
+            "The data arrived with an error each time. Try another cable or port.",
+        ),
+        (Error::NoAnswer, "The device did not send a response."),
+        (
+            Error::TooLarge,
+            "The file is larger than the limit of this session.",
+        ),
+        (
+            Error::Unsupported,
+            "The firmware of the device does not have this service.",
+        ),
+        (
+            Error::DeviceOlder,
+            "The device uses an older version of the console protocol. Update its firmware.",
+        ),
+        (
+            Error::HostOlder,
+            "The device uses a newer version of the console protocol. Update this tool.",
+        ),
+        (
+            Error::NotAvailable("Management is off.".into()),
+            "Management is off.",
+        ),
+        (
+            Error::Protocol,
+            "The device sent an answer that does not belong to the request.",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
 }
