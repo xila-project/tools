@@ -17,6 +17,7 @@ pub use answer::{Answer, Entry, Event, FileStatistics, Identity, Status};
 pub use console_protocol::{
     EntryKind, FailureCode, Services, SessionState,
     debugging::{PixelFormat, Screenshot},
+    erase,
 };
 pub use error::Error;
 pub use operation::Password;

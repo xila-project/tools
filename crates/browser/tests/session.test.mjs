@@ -12,7 +12,11 @@ const module = new URL("../../../target/browser-module/", import.meta.url);
 const { ConsoleSession, default: start, serialSettings } = await import(
   new URL("xila_tools_browser.js", module)
 );
-await start({ module_or_path: await readFile(new URL("xila_tools_browser_bg.wasm", module)) });
+const { memory } = await start({
+  module_or_path: await readFile(new URL("xila_tools_browser_bg.wasm", module)),
+});
+// Node.js removes the types. The page uses the module that this file started.
+const { connect } = await import("./page.ts");
 
 const DONE = [0x82];
 const states = {
@@ -362,4 +366,95 @@ test("another version of the protocol closes the session", () => {
     board.answer([0x89, version, version]);
     board.expectFailure("closed", code);
   }
+});
+
+test("the module overwrites the content of a file and the received bytes", () => {
+  const contains = (bytes) => Buffer.from(memory.buffer).includes(bytes);
+  const board = Board.open("privileged");
+  // More than one block of the digest, which keeps a part of the last block.
+  const content = Buffer.from(randomBytes(512).toString("hex"));
+  const parts = [0, 1, 2, 3, 4, 5, 6, 7].map((index) => content.subarray(index * 128, index * 128 + 64));
+  board.session.write("/file", content);
+  board.expect(0x05);
+  assert.ok(contains(content));
+  board.answer(failure(5, "Full."));
+  board.expectFailure("failed", "failed");
+  assert.deepEqual(parts.filter(contains), []);
+
+  assert.throws(() => board.session.write("/file", content, 0o1000), throwing("invalid-argument"));
+  assert.deepEqual(parts.filter(contains), []);
+
+  const received = frame(board.number + 1, [0x86, ...field(randomBytes(300))]);
+  board.session.receive(received, board.now);
+  assert.ok(!contains(received.subarray(3, 67)));
+  assert.ok(!contains(received.subarray(-65, -1)));
+});
+
+test("the loop of a page", async (context) => {
+  let now = 5000;
+  context.mock.method(performance, "now", () => now);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const pass = (time) => {
+    for (const end = now + time; now < end; ) {
+      now += 1;
+      context.mock.timers.tick(1);
+    }
+  };
+  const sent = [];
+  let receive;
+  const port = {
+    open: async () => {},
+    setSignals: async () => {},
+    write: (bytes) => sent.push(Buffer.from(Buffer.from(bytes.subarray(3)).toString(), "base64")),
+    onReceive: (callback) => {
+      receive = callback;
+      return () => {
+        receive = undefined;
+      };
+    },
+  };
+  /** The page sent this request and nothing else. */
+  const answer = (kind, ...bodies) => {
+    assert.deepEqual(sent.map((bytes) => bytes[1]), [kind]);
+    const [[number]] = sent.splice(0);
+    receive(Buffer.concat(bodies.map((body) => frame(number, body))));
+  };
+  const events = [];
+  let react;
+  const page = await connect(port, (event) => {
+    events.push(event.type);
+    react?.(event);
+  });
+  answer(0x01, welcome("privileged"));
+
+  // The timer keeps the session open, and repeats a request 3 seconds after its start.
+  pass(3000);
+  answer(0x01, welcome("privileged"));
+  pass(2900);
+  page.request((session) => session.remove("/file"));
+  assert.equal(sent.length, 1);
+  pass(2990);
+  assert.equal(sent.length, 1);
+  pass(20);
+  assert.deepEqual(sent.splice(0, 1)[0], sent[0]);
+  // The function for the events can start the next request.
+  react = ({ type }) => {
+    react = undefined;
+    assert.equal(type, "completed");
+    page.request((session) => session.list("/"));
+  };
+  answer(0x08, DONE);
+  answer(0x03, DONE);
+  assert.throws(() => page.request((session) => session.enable()), throwing("not-permitted"));
+  assert.deepEqual(events, ["completed", "completed", "completed"]);
+
+  // A removed cable during a request. The function for the events closes the page.
+  page.request((session) => session.list("/"));
+  react = () => page.close();
+  page.request((session) => session.interrupt());
+  assert.equal(events.at(-1), "closed");
+  assert.equal(receive, undefined);
+  // No timer uses the released session.
+  pass(60_000);
+  page.close();
 });

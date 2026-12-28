@@ -29,7 +29,10 @@ options.
 - A text in an event comes from the board. Show it with `textContent`, never as markup.
 - The bytes of `takeOutput()` can have a password. Overwrite them with `fill(0)` after the
   use.
-- Call `free()` when the page does not need the session any more.
+- After a removed cable, call `interrupt()`: it ends the present request with `closed`.
+  Then stop the timer and call `free()`. Do not use the session after `free()`.
+- An error without `code` is an error of the module, for example a use after `free()` or
+  a panic. Discard the session. After a panic, load the page again.
 
 The rules of the sign-in and the limits are those of
 [`xila-tools-console`](../console/README.md).

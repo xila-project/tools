@@ -8,7 +8,7 @@ use console_protocol::{
 
 use crate::{
     Answer, Error, Event, Identity, Status,
-    operation::{Operation, Password, Step, WriteStage},
+    operation::{Content, Operation, Password, Step, WriteStage},
 };
 
 /// First byte of the greeting of version 4 and older, which has no number.
@@ -254,8 +254,10 @@ impl Session {
     /// destination.
     ///
     /// `mode` has the permission bits, at most `0o777`. The board selects them
-    /// when `mode` is [`None`].
+    /// when `mode` is [`None`]. The session overwrites the content at the end of the
+    /// request.
     pub fn write(&mut self, path: &str, content: Vec<u8>, mode: Option<u16>) -> Result<(), Error> {
+        let content = Content::from(content);
         if mode.is_some_and(|mode| mode > 0o777) {
             return Err(Error::InvalidArgument);
         }

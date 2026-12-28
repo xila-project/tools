@@ -66,6 +66,10 @@ export interface Statistics {
 }
 
 export interface Entry extends Statistics {
+  /**
+   * The board gives this text without a check. It can be empty or `..`, and it can have
+   * `/` or control characters. Check it before you make a path or a file name from it.
+   */
   readonly name: string;
 }
 
@@ -106,7 +110,10 @@ export type ErrorCode =
   | "transfer-damaged"
   | "unsupported";
 
-/** `message` is English text for a log. For `failed`, it is text of the board. */
+/**
+ * `message` is for a log or for a detail. It can be text of the board, in the language of
+ * its firmware, for each `code`. Show it with `textContent`.
+ */
 export interface ConsoleError extends Error {
   readonly code: ErrorCode;
 }

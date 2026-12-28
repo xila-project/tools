@@ -84,8 +84,10 @@ impl ConsoleSession {
     }
 
     /// Use bytes from the board.
-    pub fn receive(&mut self, bytes: &[u8], now: f64) {
-        self.session.receive(bytes, duration(now));
+    pub fn receive(&mut self, mut bytes: Vec<u8>, now: f64) {
+        self.session.receive(&bytes, duration(now));
+        // They can have a secret, for example the content of a file.
+        console::erase(&mut bytes);
     }
 
     /// Repeat a request, end it, or keep the session open, when this is necessary.
@@ -173,6 +175,9 @@ impl ConsoleSession {
     }
 
     /// Write a complete file. `mode` has the permission bits, at most `0o777`.
+    ///
+    /// The module copies `content`, and overwrites its copy at the end of the request.
+    /// Check the size of a file first: memory that is not sufficient stops the module.
     pub fn write(&mut self, path: &str, content: Vec<u8>, mode: Option<f64>) -> Result {
         // JavaScript would cut a larger number to 16 bits.
         let mode = mode.map(|mode| {
