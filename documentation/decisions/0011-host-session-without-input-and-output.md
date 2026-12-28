@@ -53,10 +53,12 @@ The session supports one protocol version, as in decision record 0009.
 - A program that prints nothing for longer than `--timeout` ends the command with
   an error, as before.
 - An upload keeps the complete file in the memory of the host.
-- A program that `Run` starts writes to the console of the session. It can imitate the
-  device: the session cannot know who wrote a frame. After `Run`, a host must not ask
-  for a password again before the device restarted. `xila device` runs one command and
-  asks for the password before it.
+- The output of a program that `Run` starts arrives in `Data` frames, and the log as
+  text. The input of the program is the null device, so it cannot read what the host
+  sends. The session cannot know who wrote a frame: a program that opens the output of
+  the console can give it a false state or a false exit status. Only a program of root
+  can open the input of the console and read a password, and such a program can also
+  change the accounts directly.
 
 ## Impact on the design priorities
 

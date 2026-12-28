@@ -33,8 +33,9 @@ assert!(session.output().starts_with(b"~XC"));
 ```
 
 `open` is the first request. One request runs at a time: another one gives the
-error `Busy` until the event `Completed` or `Failed` arrives. The event `Text`
-has the console text that is not a frame. It comes from the device, so show it
+error `Busy` until the event `Completed` or `Failed` arrives. The event `Output`
+has the output of the program that `run` started, and `Text` has the console text
+that is not a frame, for example the log. Both come from the device, so show them
 as text and never as markup.
 
 ## Sign-in
@@ -65,10 +66,11 @@ after a prompt that ends with `$ `, and has the rights of this person.
   because a program could then run two times.
 - If the answer to `run` is lost, the session closes with `NoAnswer`, although the
   program can run. It sends Control+C first.
-- A program that `run` starts writes to the same console as the device. It can write
-  frames with each number and thus imitate the device: end the request with a false
-  exit status, then answer `Hello` with `SignInRequired`. The next `authenticate`
-  would give it the password. After `run`, do not ask for a password again before
-  the device restarted. Another program with access to the console can do the same.
+- A damaged or lost frame of the output of a program leaves a gap. `Exited` then has
+  the value false for `is_output_complete`. The board does not send the output again.
+- A program that `run` starts has a pipe for its output and no console input. Each
+  program can still open the output of the console and write a false frame, for example
+  a false exit status. Only a program of root can open the input of the console, and
+  thus read a password. Such a program can also change the accounts directly.
 - The session supports one version of the protocol. The errors `DeviceOlder` and
   `HostOlder` name the side to update.

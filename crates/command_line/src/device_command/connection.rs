@@ -72,14 +72,24 @@ impl Connection {
 
     /// Wait for the answer to the present request.
     pub(super) fn answer(&mut self) -> Result<Answer, Failure> {
-        self.wait(&mut io::sink(), |_| ())
+        self.wait(|_| ())
     }
 
-    /// Wait for the answer to the present request. Console text goes to `text`.
-    pub(super) fn wait(
+    /// Wait for the answer to the present request.
+    pub(super) fn wait(&mut self, mut progress: impl FnMut(u64)) -> Result<Answer, Failure> {
+        self.receive(|event| {
+            if let Event::Progress(bytes) = event {
+                progress(bytes);
+            }
+            Ok(())
+        })
+    }
+
+    /// Wait for the answer to the present request, and give each other event to
+    /// `handle`.
+    fn receive(
         &mut self,
-        text: &mut dyn Write,
-        mut progress: impl FnMut(u64),
+        mut handle: impl FnMut(Event) -> io::Result<()>,
     ) -> Result<Answer, Failure> {
         let mut buffer = [0; 1024];
         loop {
@@ -89,12 +99,7 @@ impl Connection {
                     Event::Completed(answer) => return Ok(answer),
                     Event::Failed(error) | Event::Closed(Some(error)) => return Err(error.into()),
                     Event::Closed(None) => return Ok(Answer::Done),
-                    Event::Progress(bytes) => progress(bytes),
-                    Event::Text(line) => {
-                        text.write_all(&line)?;
-                        text.flush()?;
-                    }
-                    Event::Status(_) => {}
+                    event => handle(event)?,
                 }
             }
             // The port returns after a short time when nothing arrives.
@@ -134,16 +139,26 @@ impl Connection {
         }
     }
 
-    /// Run a program, write its output to `text` and return its exit status.
+    /// Run a program, write its output to `output`, and return its exit status and
+    /// whether the output is complete.
+    /// The other console text, for example the log, goes to the error output.
     pub(super) fn run(
         &mut self,
         path: &str,
         arguments: &[&str],
-        text: &mut dyn Write,
-    ) -> Result<i32, Failure> {
+        output: &mut dyn Write,
+    ) -> Result<(i32, bool), Failure> {
         self.session.run(path, arguments, Some(self.silence))?;
-        match self.wait(text, |_| ()) {
-            Ok(Answer::Exited(status)) => Ok(status),
+        let answer = self.receive(|event| match event {
+            Event::Output(bytes) => output.write_all(&bytes).and_then(|()| output.flush()),
+            Event::Text(bytes) => io::stderr().write_all(&bytes),
+            _ => Ok(()),
+        });
+        match answer {
+            Ok(Answer::Exited {
+                status,
+                is_output_complete,
+            }) => Ok((status, is_output_complete)),
             answer => answer.and(Err(Error::Protocol.into())),
         }
     }
