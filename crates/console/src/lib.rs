@@ -4,6 +4,10 @@
 //! received bytes and the time, then takes the bytes to send and the events.
 //! `xila device` and a web page thus use the same session.
 
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
 mod answer;
 mod error;
 mod operation;

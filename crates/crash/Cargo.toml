@@ -10,6 +10,11 @@ description = "Read and symbolize Xila crash reports"
 [lints]
 workspace = true
 
+[features]
+# Search a directory of the host for the ELF file of a report. A web page has no
+# such directory and gives the bytes of the file.
+file_system = []
+
 [dependencies]
 xila_crash = { package = "xila-crash", git = "https://github.com/xila-project/core", branch = "main" }
 addr2line = { version = "0.27", default-features = false, features = ["std"] }

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use gimli::{
     BaseAddresses, CfaRule, DebugFrame, Register, RegisterRule, RunTimeEndian, UnwindContext,
     UnwindSection as _,

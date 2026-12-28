@@ -1,4 +1,5 @@
-use std::{collections::VecDeque, time::Duration};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
+use core::time::Duration;
 
 use console_protocol::{
     Event as Received, Frame, INTERRUPT, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message,
@@ -293,7 +294,7 @@ impl Session {
     /// Use bytes from the board.
     pub fn receive(&mut self, bytes: &[u8], now: Duration) {
         self.set_time(now);
-        let mut decoder = std::mem::take(&mut self.decoder);
+        let mut decoder = core::mem::take(&mut self.decoder);
         for &byte in bytes {
             if self.is_closed() {
                 break;

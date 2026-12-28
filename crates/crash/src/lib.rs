@@ -1,16 +1,31 @@
 //! Verify and symbolize XCR1 crash reports with a matching ELF file.
 
+#![cfg_attr(not(any(test, feature = "file_system")), no_std)]
+
+extern crate alloc;
+
+#[cfg(feature = "file_system")]
+mod file_system;
 mod unwind;
 
-use std::{borrow::Cow, error::Error, fs, io, path::Path};
+use alloc::{
+    borrow::{Cow, ToOwned},
+    boxed::Box,
+    format,
+    string::String,
+    vec::Vec,
+};
+use core::error::Error;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(feature = "file_system")]
+pub use file_system::find_elf;
 use gimli::{EndianSlice, RunTimeEndian};
 use object::{Object as _, ObjectSection as _};
 use sha2::{Digest as _, Sha256};
 pub use xila_crash::{BuildIdentifier, Header, NATIVE_RECORD_CAPACITY, Record};
 
-pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub type Result<T> = core::result::Result<T, Box<dyn Error>>;
 
 /// Decode a binary report or a Base64 export that may contain line breaks.
 pub fn report_bytes(input: Vec<u8>) -> Result<Vec<u8>> {
@@ -26,41 +41,6 @@ pub fn report_bytes(input: Vec<u8>) -> Result<Vec<u8>> {
         return Err("Data follows the crash report".into());
     }
     Ok(bytes)
-}
-
-/// Find the ELF matching a recorded build identifier. Directory entries are
-/// considered in name order so duplicate copies select the same file.
-pub fn find_elf(
-    directory: &Path,
-    identifier: BuildIdentifier,
-) -> Result<(std::path::PathBuf, Vec<u8>)> {
-    if identifier == BuildIdentifier::None {
-        return Err(
-            "The report has no build identifier. Specify --elf and --allow-mismatch.".into(),
-        );
-    }
-    let mut candidates = fs::read_dir(directory)?.collect::<io::Result<Vec<_>>>()?;
-    candidates.sort_unstable_by_key(|entry| entry.file_name());
-    for entry in candidates {
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let mut file = fs::File::open(entry.path())?;
-        let mut magic = [0; 4];
-        use io::{Read as _, Seek as _};
-        if file.read(&mut magic)? != 4 || magic != *b"\x7fELF" {
-            continue;
-        }
-        file.rewind()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        if let Ok(object) = parse_elf(&bytes)
-            && matches_identifier(&object, &bytes, identifier)?
-        {
-            return Ok((entry.path(), bytes));
-        }
-    }
-    Err("No ELF in the directory matches the crash report".into())
 }
 
 fn parse_elf(bytes: &[u8]) -> Result<object::File<'_>> {
@@ -261,7 +241,7 @@ mod tests {
 
     #[test]
     fn verifies_elf_hash_and_decodes_both_report_encodings() {
-        let executable = fs::read(std::env::current_exe().unwrap()).unwrap();
+        let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let identifier = BuildIdentifier::ElfSha256(Sha256::digest(&executable).into());
         let object = parse_elf(&executable).unwrap();
         let address = object
@@ -300,7 +280,8 @@ mod tests {
                 .contains("Data follows")
         );
         assert!(parse_elf(b"not an ELF").is_err());
-        assert!(find_elf(Path::new("."), BuildIdentifier::None).is_err());
+        #[cfg(feature = "file_system")]
+        assert!(find_elf(std::path::Path::new("."), BuildIdentifier::None).is_err());
 
         let report = Record::read(bytes).unwrap();
         let decoded = decode(&report, &executable, false, false).unwrap();
