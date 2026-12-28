@@ -49,7 +49,8 @@ pub struct DeviceCommandLine<'a> {
 pub enum DeviceCommand<'a> {
     /// Show the board, its firmware and the state of the session.
     ///
-    /// This needs no sign-in. The storage values show only after a sign-in.
+    /// This needs no sign-in at the login prompt. The storage values show only
+    /// after a sign-in, and only when the firmware gives them.
     Identify,
     /// Create the first account of the device, a member of the group `sudo`.
     ///
@@ -61,6 +62,10 @@ pub enum DeviceCommand<'a> {
     },
     /// Allow management sessions on the device. This setting stays after a
     /// restart.
+    ///
+    /// The device must be at its login prompt, and `--user` must be a member of
+    /// the group `sudo`. When a person is logged in on the device console, run
+    /// `sudo transfer enable` there.
     Enable,
     /// Copy a local file to the device.
     ///
@@ -112,6 +117,8 @@ pub enum DeviceCommand<'a> {
         remote: &'a str,
     },
     /// Run an executable and display its output.
+    ///
+    /// The commands of the shell, for example `cat`, are not executables.
     Run {
         /// Executable name or absolute path on the device.
         #[arg(value_name = "EXECUTABLE")]

@@ -152,7 +152,8 @@ xila device --port "$PORT" --user alice list /temporary
 ```
 
 `identify` needs no account. It shows the board, the firmware and the state of the
-session. The storage values show only after a sign-in. `create-first-account`
+session. The storage values show only after a sign-in, and only when the firmware has
+the `volume_statistics` Cargo feature. `create-first-account`
 works only when the board has no account. Its account is a member of the group
 `sudo`. `enable` allows management sessions, and needs a member of this group. The
 setting persists across restarts.
@@ -167,9 +168,10 @@ command sends them.
 
 When a person is logged in on the console of the board, omit `--user`. The command
 then starts `transfer serve` at the shell prompt and uses the rights of this person.
-The shell shows one error before that, because it does not know the first frame. Run `sudo transfer
-enable` once on the board to allow management sessions, and `sudo transfer disable`
-to turn them off.
+The shell shows one error before that, because it does not know the first frame.
+Without management sessions, each command stops at this point, also `identify` and
+`enable`. Run `sudo transfer enable` once on the board to allow management sessions,
+and `sudo transfer disable` to turn them off.
 
 Set `PORT` to the serial port or the pseudo terminal path. Put port options
 before the subcommand. Use `--baud-rate` to override 115200 bits per second
@@ -211,7 +213,8 @@ and `-`. The command refuses a symbolic link. After an error or Control+C, the
 files of the complete uploads stay on the device.
 
 Use absolute device paths. For `run`, a name in `/applications/executables`
-also works. It prints console output and reports a nonzero exit status as an
+also works. The commands of the shell, for example `cat`, are not executables.
+`run` prints console output and reports a nonzero exit status as an
 error. It does not forward keyboard input. Console lines over 700 bytes can
 be lost. Use `--timeout` to change the host's 10-second idle timeout.
 Program output keeps a `run` session active. A program that prints nothing
