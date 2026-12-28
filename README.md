@@ -156,10 +156,12 @@ session. The storage format is a number that identifies the formats of the firmw
 says nothing about the content of the storage. Without this line, the number is unknown:
 do not take the storage as compatible with another firmware. The size and the free space
 of the storage show only after a sign-in, and only when the firmware has the
-`volume_statistics` Cargo feature. `create-first-account`
-works only when the board has no account. Its account is a member of the group
-`sudo`. `enable` allows management sessions, and needs a member of this group. The
-setting persists across restarts.
+`volume_statistics` Cargo feature. The user of the session also shows only after a
+sign-in: a member of the group `sudo` who signs in with `--user` has a session of
+`root`. `create-first-account` works only when the board has no account. Its account is
+a member of the group `sudo`. The command refuses a password that a board cannot read
+at its login prompt. `enable` allows management sessions, and needs a member of the
+group `sudo`. The setting persists across restarts.
 
 With `--user`, the command asks for the password and does not show it.
 `--password-file` reads the password from the first line of a file. Without a

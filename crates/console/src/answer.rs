@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use console_protocol::{EntryKind, Services, SessionState, debugging::Screenshot, property};
 
@@ -31,6 +31,10 @@ pub struct Identity {
     pub storage_size: Option<u64>,
     /// Free space of the system volume in bytes. Only after the sign-in.
     pub storage_free: Option<u64>,
+    /// User of the session. Only after the sign-in. A member of the group `sudo` who
+    /// signed in with [`Session::authenticate`](crate::Session::authenticate) has a
+    /// session of `root`.
+    pub user_name: Option<String>,
 }
 
 impl Identity {
@@ -43,6 +47,7 @@ impl Identity {
             property::TARGET => &mut self.target,
             property::FLASH_LAYOUT => &mut self.flash_layout,
             property::LOCALE => &mut self.locale,
+            property::USER_NAME => &mut self.user_name,
             property::STORAGE_FORMAT => return self.storage_format = value.parse().ok(),
             property::STORAGE_SIZE => return self.storage_size = value.parse().ok(),
             property::STORAGE_FREE => return self.storage_free = value.parse().ok(),
@@ -72,7 +77,7 @@ pub struct Entry {
 pub enum Answer {
     /// Of `open`, `authenticate`, `create_first_account` and `enable`.
     Status(Status),
-    Identity(Identity),
+    Identity(Box<Identity>),
     Statistics(FileStatistics),
     Entries(Vec<Entry>),
     /// A complete file. Its digest is correct.

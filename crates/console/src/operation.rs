@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::time::Duration;
 
 use console_protocol::{
@@ -17,6 +17,10 @@ pub struct Password(String);
 impl Password {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn is_valid_for_new_account(&self) -> bool {
+        console_protocol::Password(&self.0).is_valid_for_new_account()
     }
 
     /// Keep the text before the first line break, and overwrite the rest.
@@ -276,7 +280,7 @@ impl Operation {
                 Step::Wait
             }
             (Self::Describe(identity), Message::Done) => {
-                Step::Complete(Answer::Identity(core::mem::take(identity)))
+                Step::Complete(Answer::Identity(Box::new(core::mem::take(identity))))
             }
             (Self::Statistics { .. }, Message::FileStatistics { kind, size }) => {
                 Step::Complete(Answer::Statistics(FileStatistics { kind, size }))

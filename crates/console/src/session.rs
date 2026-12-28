@@ -179,7 +179,9 @@ impl Session {
         self.sign_in(user_name, password, false)
     }
 
-    /// Create the first account of the board and sign in with it.
+    /// Create the first account of the board and sign in with it. A password that
+    /// no board accepts is [`Error::InvalidPassword`], before the session sends
+    /// anything. Only the board checks the user name.
     pub fn create_first_account(
         &mut self,
         user_name: &str,
@@ -455,6 +457,15 @@ impl Session {
         }
         if !supported {
             return Err(Error::Unsupported);
+        }
+        if let Operation::SignIn {
+            creates_account: true,
+            password,
+            ..
+        } = operation
+            && !password.is_valid_for_new_account()
+        {
+            return Err(Error::InvalidPassword);
         }
         let mut line = [0; MAXIMUM_LINE];
         let length = encode_frame(self.number, &operation.largest_message(), &mut line);

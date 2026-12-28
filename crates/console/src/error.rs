@@ -13,6 +13,8 @@ pub enum Error {
     NotPermitted,
     /// A path, a mode or an argument is not valid.
     InvalidArgument,
+    /// No device accepts this password for a new account.
+    InvalidPassword,
     /// The request does not fit in a frame.
     TooLong,
     /// The user name and the password do not fit in a frame.
@@ -44,6 +46,9 @@ impl fmt::Display for Error {
             Self::Closed => "The session is closed.",
             Self::NotPermitted => "The session does not permit this request.",
             Self::InvalidArgument => "A path, a mode or an argument is not valid.",
+            Self::InvalidPassword => {
+                "A new password has 1 to 256 bytes and no control character, and does not start with `~XC`."
+            }
             Self::TooLong => {
                 "The request exceeds the frame limit. Use a shorter device path or fewer arguments."
             }
