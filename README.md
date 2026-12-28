@@ -152,8 +152,11 @@ xila device --port "$PORT" --user alice list /temporary
 ```
 
 `identify` needs no account. It shows the board, the firmware and the state of the
-session. The storage values show only after a sign-in, and only when the firmware has
-the `volume_statistics` Cargo feature. `create-first-account`
+session. The storage format is a number that identifies the formats of the firmware. It
+says nothing about the content of the storage. Without this line, the number is unknown:
+do not take the storage as compatible with another firmware. The size and the free space
+of the storage show only after a sign-in, and only when the firmware has the
+`volume_statistics` Cargo feature. `create-first-account`
 works only when the board has no account. Its account is a member of the group
 `sudo`. `enable` allows management sessions, and needs a member of this group. The
 setting persists across restarts.

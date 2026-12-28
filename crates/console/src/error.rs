@@ -51,9 +51,7 @@ impl fmt::Display for Error {
             }
             Self::Refused { code, text } => {
                 return match code {
-                    FailureCode::AuthenticationFailed | FailureCode::RetryLater => {
-                        formatter.write_str(text)
-                    }
+                    FailureCode::AuthenticationFailed => formatter.write_str(text),
                     FailureCode::PermissionDenied => {
                         write!(formatter, "Permission denied: {text}")
                     }

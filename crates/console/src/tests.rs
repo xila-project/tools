@@ -204,6 +204,7 @@ fn a_session_describes_the_board_and_signs_in() {
         (property::TARGET, "test-target"),
         (property::FLASH_LAYOUT, "sha256:00"),
         (property::LOCALE, "fr"),
+        (property::STORAGE_FORMAT, "1"),
         (property::STORAGE_SIZE, "4096"),
         (property::STORAGE_FREE, "1024"),
         (200, "of a newer board"),
@@ -219,9 +220,20 @@ fn a_session_describes_the_board_and_signs_in() {
         target: Some("test-target".into()),
         flash_layout: Some("sha256:00".into()),
         locale: Some("fr".into()),
+        storage_format: Some(1),
         storage_size: Some(4096),
         storage_free: Some(1024),
     }));
+
+    // An unknown number is not a number of a format.
+    for value in ["", "one", "65536"] {
+        board.session.describe().unwrap();
+        board.expect(Message::Describe);
+        let identifier = property::STORAGE_FORMAT;
+        board.answer(Message::Property { identifier, value });
+        board.answer(Message::Done);
+        board.expect_answer(Answer::Identity(Identity::default()));
+    }
 
     let password = password(20);
     let authenticate = Message::Authenticate {
@@ -230,7 +242,6 @@ fn a_session_describes_the_board_and_signs_in() {
     };
     for (code, state) in [
         (Some(FailureCode::AuthenticationFailed), None),
-        (Some(FailureCode::RetryLater), None),
         (None, Some(SessionState::Disabled)),
     ] {
         board
