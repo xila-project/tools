@@ -275,6 +275,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | `xila-tools-image` (`crates/image`) | Image engine library: profiles, staging, image geometry (MBR or raw, block size), a host file-backed drive and memory manager, LittleFS population and verification |
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
+| `xila-tools-browser` (`crates/browser`) | WebAssembly module of the host sessions for a web page |
 | `xila-tools-crash` (`crates/crash`) | Verify and symbolize XCR1 crash reports with a matching ELF file |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 

@@ -39,6 +39,8 @@ core, package_manager ← tools ← platforms
 
 - Format Rust: `mise run format` (check: `mise run format:check`)
 - Check, lint and test: `mise run check`, `mise run clippy`, `mise run test`
+- Module for a web page: `mise run build:browser`, `mise run test:browser`,
+  `mise run clippy:webassembly`
 - Coverage: `mise run coverage`
 - Documentation: `mise run documentation:check`
 - CI tasks (`MISE_ENV=ci`): `ci:packages` (libclang for Core's LittleFS
@@ -61,6 +63,10 @@ All task names use `<namespace>:<command>`.
 - `crates/console` (`xila-tools-console`): host sessions of the Xila console
   protocol. It has no input, output, clock or thread, and must compile for
   `wasm32-unknown-unknown`. `xila device` uses it.
+- `crates/browser` (`xila-tools-browser`): the WebAssembly module of
+  `xila-tools-console` for a web page. It only converts the types, and is empty for
+  another target. A rule of the session belongs to `crates/console`. When you change
+  its interface, change `src/types.d.ts` and the tests in `tests/` too.
 - `crates/crash` (`xila-tools-crash`): verifies and symbolizes XCR1 crash
   reports with a matching ELF file. `xila crash` uses it.
 - Code of these two crates that needs the host, such as a file, a port or a

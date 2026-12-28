@@ -45,6 +45,18 @@ jobs:
         run: mise run check
       - name: "Validate | WebAssembly libraries"
         run: mise run check:webassembly
+      - name: "Lint | Module for a web page"
+        run: mise run clippy:webassembly
+      - name: "Test | Module for a web page"
+        run: mise run test:browser
+      - name: "Upload | Module for a web page"
+        uses: actions/upload-artifact@v7
+        with:
+          name: xila-tools-browser
+          path: |
+            target/xila-tools-browser.tar.gz
+            target/xila-tools-browser.tar.gz.sha256
+          if-no-files-found: error
       - name: "Lint | Cargo workspace"
         run: mise run clippy
       - name: "Test | Cargo workspace"

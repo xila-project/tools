@@ -14,6 +14,14 @@ repository = "https://github.com/xila-project/tools"
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
+# The module for a web page. `strip` would remove the list of features for wasm-opt.
+[profile.browser]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
 [workspace.dependencies]
 # - Tools crates
 host_block_device = { package = "xila-tools-host-block-device", path = "crates/host_block_device" }

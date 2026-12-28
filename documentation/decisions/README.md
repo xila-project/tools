@@ -15,3 +15,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0009 | Send the local file mode in `xila device push` | Accepted | 2026-12-24 |
 | 0010 | Create device directories with the shell | Accepted | 2026-12-25 |
 | 0011 | Give the host session no input and no output | Accepted | 2026-12-28 |
+| 0012 | Give a web page the host session as a WebAssembly module | Accepted | 2026-12-28 |

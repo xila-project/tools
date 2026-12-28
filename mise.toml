@@ -6,6 +6,11 @@ cargo_llvm_cov_version = "0.9.1"
 taplo_version = "0.10.0"
 actionlint_version = "1.7.7"
 shellcheck_version = "0.11.0"
+node_version = "24.22.0"
+typescript_version = "7.1.2"
+# The same version as the `wasm-bindgen` crate of crates/browser.
+wasm_bindgen_version = "0.2.130"
+binaryen_version = "133"
 
 [tools]
 rust = { version = "{{ vars.rust_version }}", profile = "minimal", components = [
@@ -36,6 +41,10 @@ run = "cargo check --workspace --all-targets --all-features --locked"
 description = "Check the libraries that a web page uses for WebAssembly"
 run = "cargo check --package xila-tools-console --package xila-tools-crash --target wasm32-unknown-unknown --locked"
 
+[tasks."clippy:webassembly"]
+description = "Lint the module for a web page"
+run = "cargo clippy --package xila-tools-browser --target wasm32-unknown-unknown --locked -- -D warnings"
+
 [tasks."clippy"]
 description = "Lint all workspace crates and targets"
 run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
@@ -55,6 +64,22 @@ run = "cargo build --locked --package xila-tools"
 [tasks."build:release"]
 description = "Build the optimized xila executable"
 run = "cargo build --locked --release --package xila-tools"
+
+[tasks."build:browser"]
+description = "Build the WebAssembly module for a web page, its archive and the SHA-256 of the archive"
+tools."github:wasm-bindgen/wasm-bindgen" = "{{ vars.wasm_bindgen_version }}"
+tools."aqua:WebAssembly/binaryen" = "{{ vars.binaryen_version }}"
+run = "bash scripts/build_browser_module.sh"
+
+[tasks."test:browser"]
+description = "Test the module for a web page in Node.js, and check its TypeScript types"
+depends = ["build:browser"]
+tools.node = "{{ vars.node_version }}"
+tools."npm:typescript" = "{{ vars.typescript_version }}"
+run = [
+  "node --test crates/browser/tests/session.test.mjs",
+  "tsc --noEmit --strict --exactOptionalPropertyTypes --target es2024 --lib esnext,dom --module esnext --moduleResolution bundler crates/browser/tests/page.ts",
+]
 
 [tasks."coverage"]
 description = "Run Rust workspace tests with LLVM coverage instrumentation"
