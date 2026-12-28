@@ -8,6 +8,8 @@ use console::{
     Answer, Error, Event, FailureCode, FileStatistics, FrameLimit, Options, Session, SessionState,
 };
 
+use management::Procedure;
+
 use super::transport::Port;
 
 /// Why a request has no result.
@@ -15,6 +17,8 @@ use super::transport::Port;
 pub(super) enum Failure {
     /// The device or the session refuses the request.
     Session(Error),
+    /// The device refuses a change of its applications, or a request of it failed.
+    Management(management::Error),
     /// The port, a local file or the user stops the request.
     Local(io::Error),
 }
@@ -35,6 +39,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Session(error) => error.fmt(formatter),
+            Self::Management(error) => error.fmt(formatter),
             Self::Local(error) => error.fmt(formatter),
         }
     }
@@ -164,6 +169,30 @@ impl Connection {
                 is_output_complete,
             }) => Ok((status, is_output_complete)),
             answer => answer.and(Err(Error::Protocol.into())),
+        }
+    }
+
+    /// Do each request of `procedure`, and return its result. The console text that is
+    /// not output, for example the log, goes to the error output.
+    pub(super) fn perform<T>(&mut self, mut procedure: Procedure<T>) -> Result<T, Failure> {
+        let mut result = procedure.start(&mut self.session);
+        loop {
+            if let Some(result) = result {
+                return result.map_err(Failure::Management);
+            }
+            let answer = match self.receive(|event| {
+                match event {
+                    Event::Output(bytes) => procedure.output(&bytes),
+                    Event::Text(bytes) => io::stderr().write_all(&bytes)?,
+                    _ => {}
+                }
+                Ok(())
+            }) {
+                Ok(answer) => Ok(answer),
+                Err(Failure::Session(error)) => Err(error),
+                Err(error) => return Err(error),
+            };
+            result = procedure.answer(&mut self.session, answer);
         }
     }
 

@@ -970,6 +970,89 @@ fn a_program_that_does_not_exist_stops_the_command() {
     });
 }
 
+#[test]
+fn the_applications_are_listed_and_removed() {
+    const RECORDS: &str = "/configuration/system/packages/installed";
+    let digest = "a".repeat(64);
+    let record = format!(
+        r#"{{"format_version":3,"name":"org.example.clock","version":"1.2.0","archive_sha256":"{digest}"}}"#
+    );
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        let record = &record;
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::List { path: RECORDS });
+            for name in ["org.example.clock.json", "org.example.damaged.json"] {
+                responder.send(Message::Entry {
+                    kind: EntryKind::File,
+                    size: 1,
+                    name,
+                });
+            }
+            responder.send(Message::Done);
+            for (name, content) in [("clock", record.as_bytes()), ("damaged", b"{")] {
+                let path = &format!("{RECORDS}/org.example.{name}.json");
+                responder.expect(Message::Statistics { path });
+                responder.send(Message::FileStatistics {
+                    kind: EntryKind::File,
+                    size: content.len() as u64,
+                });
+                responder.expect(Message::Read { path });
+                responder.send(Message::Data { data: content });
+                responder.send(Message::DataEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: Sha256::digest(content).into(),
+                });
+            }
+            responder.end();
+
+            for (arguments, status) in [
+                ("remove\0org.example.clock", 0),
+                ("remove\0org.example.clock", 3),
+                ("recover", 0),
+            ] {
+                responder.greet();
+                responder.expect(Message::Run {
+                    path: "package",
+                    arguments,
+                });
+                responder.send(Message::Done);
+                responder.send(Message::Data { data: b"Text\n" });
+                responder.send(Message::Exited {
+                    status,
+                    output_size: 5,
+                });
+                if status == 0 {
+                    responder.end();
+                } else {
+                    responder.interrupt();
+                }
+            }
+            responder.greet();
+            responder.interrupt();
+        });
+        let output = successful(device(&port, &["applications"]));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "org.example.clock\t1.2.0\t-\t{digest}\norg.example.damaged\tunknown\tunknown\tunknown\n"
+            )
+        );
+        let remove = ["remove-application", "org.example.clock"];
+        successful(device(&port, &remove));
+        failed(
+            device(&port, &remove),
+            "Another package operation did not end. Try again. The device says: Text",
+        );
+        successful(device(&port, &["recover-applications"]));
+        failed(
+            device(&port, &["remove-application", "--", "--all"]),
+            "The name of a package",
+        );
+    });
+}
+
 /// The program ended well, and a file with its output has a gap.
 #[test]
 fn an_output_with_a_gap_is_an_error() {

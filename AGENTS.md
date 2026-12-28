@@ -63,6 +63,9 @@ All task names use `<namespace>:<command>`.
 - `crates/console` (`xila-tools-console`): host sessions of the Xila console
   protocol. It has no input, output, clock or thread, and must compile for
   `wasm32-unknown-unknown`. `xila device` uses it.
+- `crates/management` (`xila-tools-management`): sequences of requests that manage the
+  applications of a device. It has the same rules as `crates/console`, and `xila device`
+  uses it.
 - `crates/browser` (`xila-tools-browser`): the WebAssembly module of
   `xila-tools-console` for a web page. It only converts the types, and is empty for
   another target. A rule of the session belongs to `crates/console`. When you change

@@ -2399,6 +2399,7 @@ dependencies = [
  "xila-tools-console",
  "xila-tools-crash",
  "xila-tools-image",
+ "xila-tools-management",
 ]
 
 [[package]]
@@ -2456,6 +2457,16 @@ dependencies = [
  "xila-shared",
  "xila-tools-host-block-device",
  "xila-users",
+]
+
+[[package]]
+name = "xila-tools-management"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "xila-console-protocol",
+ "xila-package-manifest",
+ "xila-tools-console",
 ]
 
 [[package]]

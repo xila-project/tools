@@ -116,6 +116,22 @@ pub enum DeviceCommand<'a> {
         #[arg(value_name = "REMOTE")]
         remote: &'a str,
     },
+    /// List the installed applications.
+    ///
+    /// Each line has the name, the version, the repository and the SHA-256 of the
+    /// archive. The values are `unknown` when the record of the application is damaged
+    /// or has another format. The repository of a local archive is `-`.
+    Applications,
+    /// Remove an installed application. The data of its users stays.
+    RemoveApplication {
+        /// Name of the package, for example `dev.xila.clock`.
+        #[arg(value_name = "NAME")]
+        name: &'a str,
+    },
+    /// End an interrupted installation, update or removal of an application.
+    ///
+    /// Each other change of the applications does this first.
+    RecoverApplications,
     /// Run an executable and display its output.
     ///
     /// The commands of the shell, for example `cat`, are not executables.
@@ -197,6 +213,9 @@ enum PreparedCommand<'a> {
     List(&'a str),
     Metadata(&'a str),
     Remove(&'a str),
+    Applications,
+    RemoveApplication(&'a str),
+    RecoverApplications,
     Run(&'a str, Vec<&'a str>),
 }
 
@@ -240,6 +259,9 @@ impl<'a> PreparedCommand<'a> {
             DeviceCommand::List { remote } => Self::List(remote),
             DeviceCommand::Metadata { remote } => Self::Metadata(remote),
             DeviceCommand::Remove { remote } => Self::Remove(remote),
+            DeviceCommand::Applications => Self::Applications,
+            DeviceCommand::RemoveApplication { name } => Self::RemoveApplication(name),
+            DeviceCommand::RecoverApplications => Self::RecoverApplications,
             DeviceCommand::Run {
                 executable,
                 arguments,
@@ -333,6 +355,31 @@ impl<'a> PreparedCommand<'a> {
             Self::Remove(remote) => {
                 connection.session.remove(remote)?;
                 connection.answer()?;
+            }
+            Self::Applications => {
+                for application in connection.perform(management::applications())? {
+                    let (version, repository, digest) = match &application.origin {
+                        Some(origin) => (
+                            &*origin.version,
+                            origin.repository.as_deref().unwrap_or("-"),
+                            &*origin.archive_sha256,
+                        ),
+                        None => ("unknown", "unknown", "unknown"),
+                    };
+                    writeln!(
+                        output,
+                        "{}\t{version}\t{repository}\t{digest}",
+                        application.name
+                    )?;
+                }
+            }
+            Self::RemoveApplication(name) => {
+                connection.perform(management::remove(name))?;
+                eprintln!("Removed {name}.");
+            }
+            Self::RecoverApplications => {
+                connection.perform(management::recover())?;
+                eprintln!("No operation on the applications is interrupted now.");
             }
             Self::Run(executable, arguments) => {
                 let (status, is_complete) = connection.run(executable, &arguments, &mut output)?;
