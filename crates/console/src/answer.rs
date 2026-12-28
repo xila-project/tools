@@ -1,3 +1,5 @@
+use alloc::{string::String, vec::Vec};
+
 use console_protocol::{EntryKind, Services, SessionState, debugging::Screenshot, property};
 
 use crate::Error;

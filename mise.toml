@@ -34,7 +34,7 @@ run = "cargo check --workspace --all-targets --all-features --locked"
 
 [tasks."check:webassembly"]
 description = "Check the libraries that a web page uses for WebAssembly"
-run = "cargo check --package xila-tools-console --target wasm32-unknown-unknown --locked"
+run = "cargo check --package xila-tools-console --package xila-tools-crash --target wasm32-unknown-unknown --locked"
 
 [tasks."clippy"]
 description = "Lint all workspace crates and targets"

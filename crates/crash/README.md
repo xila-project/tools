@@ -1,6 +1,11 @@
 # xila-tools-crash
 
-Read and symbolize Xila crash reports
+Read and symbolize Xila crash reports. `decode` takes the bytes of a report and of
+an ELF file, and uses no function of the host.
+
+The Cargo feature `file_system` adds `find_elf`, which searches a directory for the
+ELF file of a report. It is off by default, and the crate is then `no_std`. `xila crash`
+enables it.
 
 ## Design decisions
 

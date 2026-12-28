@@ -1,4 +1,5 @@
-use std::time::Duration;
+use alloc::{string::String, vec::Vec};
+use core::time::Duration;
 
 use console_protocol::{
     HashAlgorithm, MAXIMUM_DATA, Message, SessionState, VERSION,
@@ -21,7 +22,7 @@ impl Password {
     /// Keep the text before the first line break, and overwrite the rest.
     pub fn keep_first_line(&mut self) {
         let end = self.0.find(['\r', '\n']).unwrap_or(self.0.len());
-        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        let mut bytes = core::mem::take(&mut self.0).into_bytes();
         erase(&mut bytes[end..]);
         bytes.truncate(end);
         // The line break is one byte, so the text stays valid.
@@ -37,7 +38,7 @@ impl From<String> for Password {
 
 impl Drop for Password {
     fn drop(&mut self) {
-        erase(&mut std::mem::take(&mut self.0).into_bytes());
+        erase(&mut core::mem::take(&mut self.0).into_bytes());
     }
 }
 
@@ -271,7 +272,7 @@ impl Operation {
                 Step::Wait
             }
             (Self::Describe(identity), Message::Done) => {
-                Step::Complete(Answer::Identity(std::mem::take(identity)))
+                Step::Complete(Answer::Identity(core::mem::take(identity)))
             }
             (Self::Statistics { .. }, Message::FileStatistics { kind, size }) => {
                 Step::Complete(Answer::Statistics(FileStatistics { kind, size }))
@@ -284,7 +285,7 @@ impl Operation {
                 Step::Wait
             }
             (Self::List { entries, .. }, Message::Done) => {
-                Step::Complete(Answer::Entries(std::mem::take(entries)))
+                Step::Complete(Answer::Entries(core::mem::take(entries)))
             }
             (
                 Self::Read {
@@ -315,7 +316,7 @@ impl Operation {
                 },
             ) => {
                 if Sha256::digest(&content)[..] == digest {
-                    Step::Complete(Answer::Content(std::mem::take(content)))
+                    Step::Complete(Answer::Content(core::mem::take(content)))
                 } else {
                     Step::Damaged
                 }
@@ -368,7 +369,7 @@ impl Operation {
             }
             (Self::Screenshot { screenshot, pixels }, Message::Done) => match *screenshot {
                 Some(format) if format.byte_count() == Ok(pixels.len() as u32) => {
-                    Step::Complete(Answer::Screenshot(format, std::mem::take(pixels)))
+                    Step::Complete(Answer::Screenshot(format, core::mem::take(pixels)))
                 }
                 _ => Step::Damaged,
             },

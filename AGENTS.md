@@ -63,6 +63,11 @@ All task names use `<namespace>:<command>`.
   `wasm32-unknown-unknown`. `xila device` uses it.
 - `crates/crash` (`xila-tools-crash`): verifies and symbolizes XCR1 crash
   reports with a matching ELF file. `xila crash` uses it.
+- Code of these two crates that needs the host, such as a file, a port or a
+  terminal, goes behind a Cargo feature that is off by default. The command line
+  crate enables it. Without such a feature, the two crates are `no_std` with
+  `alloc`, so the compiler refuses this code. `std::fs` and `std::process` also
+  compile for WebAssembly, so a check for that target alone does not find them.
 - `crates/command_line` (`xila-tools`): the `xila` executable. It parses
   arguments with getargs-derive (as `package_manager` does) and calls the
   libraries; `xila package` embeds `package_manager`'s `xila-package` command
