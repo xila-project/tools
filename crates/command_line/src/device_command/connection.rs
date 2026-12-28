@@ -130,8 +130,7 @@ impl Connection {
                 code: FailureCode::NotFound,
                 ..
             })) => Ok(None),
-            Ok(_) => Err(Error::Protocol.into()),
-            Err(error) => Err(error),
+            answer => answer.and(Err(Error::Protocol.into())),
         }
     }
 
@@ -143,9 +142,9 @@ impl Connection {
         text: &mut dyn Write,
     ) -> Result<i32, Failure> {
         self.session.run(path, arguments, Some(self.silence))?;
-        match self.wait(text, |_| ())? {
-            Answer::Exited(status) => Ok(status),
-            _ => Err(Error::Protocol.into()),
+        match self.wait(text, |_| ()) {
+            Ok(Answer::Exited(status)) => Ok(status),
+            answer => answer.and(Err(Error::Protocol.into())),
         }
     }
 

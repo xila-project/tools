@@ -374,12 +374,17 @@ fn a_returned_password_does_not_stay_in_the_decoder() {
 
 #[test]
 fn a_password_has_the_first_line_only() {
-    for (content, expected) in [("a b\r\nc", "a b"), ("a\nb", "a"), ("\na", ""), ("a", "a")] {
-        let mut password = Password::from(String::from(content));
+    let text = password(8);
+    for (length, line_break) in [(8, "\r\n"), (3, "\n"), (0, "\n"), (0, "\r\n")] {
+        let line = &text[..length];
+        let mut password = Password::from([line, &text].join(line_break));
         password.keep_first_line();
-        assert!(password == Password::from(String::from(expected)));
-        assert_eq!(password.is_empty(), expected.is_empty());
+        assert!(password == Password::from(String::from(line)));
+        assert_eq!(password.is_empty(), length == 0);
     }
+    let mut password = Password::from(text.clone());
+    password.keep_first_line();
+    assert!(password == Password::from(text));
 }
 
 /// The prompt can be the text of a program or of a log line.

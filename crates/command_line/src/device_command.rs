@@ -181,7 +181,8 @@ impl Upload {
 
 enum PreparedCommand<'a> {
     Identify,
-    CreateFirstAccount(&'a str, Password),
+    /// `prepare_session` creates the account.
+    CreateFirstAccount,
     Enable,
     Push(&'a str, Upload),
     PushDirectory(DirectoryContent),
@@ -193,12 +194,10 @@ enum PreparedCommand<'a> {
 }
 
 impl<'a> PreparedCommand<'a> {
-    fn prepare(command: DeviceCommand<'a>, password_file: Option<&str>) -> Result<Self> {
+    fn prepare(command: DeviceCommand<'a>) -> Result<Self> {
         Ok(match command {
             DeviceCommand::Identify => Self::Identify,
-            DeviceCommand::CreateFirstAccount { name } => {
-                Self::CreateFirstAccount(name, read_password(name, password_file, true)?)
-            }
+            DeviceCommand::CreateFirstAccount { .. } => Self::CreateFirstAccount,
             DeviceCommand::Enable => Self::Enable,
             DeviceCommand::Push {
                 mode,
@@ -245,10 +244,8 @@ impl<'a> PreparedCommand<'a> {
     /// the rights of each request.
     fn check(&self, state: SessionState) -> Result<()> {
         Err(match (self, state) {
-            (Self::CreateFirstAccount(..), SessionState::AccountRequired)
-            | (Self::Identify, _)
-            | (Self::Enable, SessionState::Disabled) => return Ok(()),
-            (Self::CreateFirstAccount(..), _) => {
+            (Self::Identify, _) | (Self::Enable, SessionState::Disabled) => return Ok(()),
+            (Self::CreateFirstAccount, _) => {
                 "The device already has an account. Sign in with `--user NAME`."
             }
             (_, SessionState::AccountRequired) => {
@@ -278,11 +275,7 @@ impl<'a> PreparedCommand<'a> {
                     write_identity(&mut output, identity, connection.session.status())?;
                 }
             }
-            Self::CreateFirstAccount(name, password) => {
-                connection.session.create_first_account(name, password)?;
-                connection.answer()?;
-                eprintln!("Created the account {name}.");
-            }
+            Self::CreateFirstAccount => {}
             Self::Enable => {
                 if connection.state() == Some(SessionState::Disabled) {
                     connection.session.enable()?;
@@ -449,26 +442,33 @@ fn read_password_file(path: &str) -> io::Result<Password> {
     Ok(password)
 }
 
-/// Sign in when the user asks for it, and check that the command can run.
+/// Create the first account or sign in when the user asks for it, and check that
+/// the command can run.
 fn prepare_session(
     connection: &mut Connection,
     command: &PreparedCommand<'_>,
     credentials: Option<(&str, Password)>,
 ) -> Result<()> {
-    if let Some((user, password)) = credentials {
-        match connection.state() {
-            Some(SessionState::SignInRequired) => {
-                connection.session.authenticate(user, password)?;
-                connection.answer()?;
-            }
-            Some(SessionState::AccountRequired) => {}
-            _ => {
-                return Err(
-                    "A person is logged in on the device console. Log out there, or omit `--user`."
-                        .into(),
-                );
-            }
+    let creates_account = matches!(command, PreparedCommand::CreateFirstAccount);
+    match (connection.state(), credentials) {
+        (Some(SessionState::AccountRequired), Some((user, password))) if creates_account => {
+            connection.session.create_first_account(user, password)?;
+            connection.answer()?;
+            eprintln!("Created the account {user}.");
+            return Ok(());
         }
+        (Some(SessionState::SignInRequired), Some((user, password))) if !creates_account => {
+            connection.session.authenticate(user, password)?;
+            connection.answer()?;
+        }
+        (state, Some(_)) if !creates_account && state != Some(SessionState::AccountRequired) => {
+            return Err(
+                "A person is logged in on the device console. Log out there, or omit `--user`."
+                    .into(),
+            );
+        }
+        // `check` gives the reason when the command cannot run.
+        _ => {}
     }
     connection
         .state()
@@ -479,17 +479,25 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     if arguments.timeout == 0 || arguments.baud_rate == 0 {
         return Err("The baud rate and timeout must be greater than zero.".into());
     }
-    let creates_account = matches!(arguments.command, DeviceCommand::CreateFirstAccount { .. });
-    if creates_account && arguments.user.is_some() {
+    let new_user = match arguments.command {
+        DeviceCommand::CreateFirstAccount { name } => Some(name),
+        _ => None,
+    };
+    if new_user.is_some() && arguments.user.is_some() {
         return Err("`create-first-account` signs in with the new account. Omit `--user`.".into());
     }
-    if !creates_account && arguments.user.is_none() && arguments.password_file.is_some() {
+    let user = new_user.or(arguments.user);
+    if user.is_none() && arguments.password_file.is_some() {
         return Err("`--password-file` needs `--user`.".into());
     }
     let cancellation = Cancellation::listen()?;
-    let command = PreparedCommand::prepare(arguments.command, arguments.password_file)?;
-    let credentials = match arguments.user {
-        Some(user) => Some((user, read_password(user, arguments.password_file, false)?)),
+    let command = PreparedCommand::prepare(arguments.command)?;
+    // Not a part of `command`: the command writes its values to the terminal.
+    let credentials = match user {
+        Some(user) => {
+            let password = read_password(user, arguments.password_file, new_user.is_some())?;
+            Some((user, password))
+        }
         None => None,
     };
     let port = Port::open(arguments.port, arguments.baud_rate, cancellation)

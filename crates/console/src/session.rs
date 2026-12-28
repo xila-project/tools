@@ -505,11 +505,7 @@ impl Session {
         if !self.output.is_empty() {
             return;
         }
-        if self
-            .operation
-            .as_ref()
-            .is_some_and(Operation::has_long_answer)
-        {
+        if self.operation.as_mut().is_some_and(Operation::restart) {
             self.repeat_long_answer();
         } else {
             self.send();
@@ -522,9 +518,6 @@ impl Session {
         self.attempts += u8::from(self.damaged);
         if self.attempts >= MAXIMUM_ATTEMPTS {
             return self.fail(Error::Damaged);
-        }
-        if let Some(operation) = &mut self.operation {
-            operation.restart();
         }
         self.send_new();
     }
@@ -576,6 +569,7 @@ impl Session {
                 message,
                 Message::Done | Message::DataEnd { .. } | Message::Failure { .. }
             ) {
+                operation.restart();
                 self.repeat_long_answer();
             }
             return;
@@ -606,6 +600,7 @@ impl Session {
             Step::Abort(error) => self.close(Some(error), true),
             Step::Damaged => {
                 self.damaged = true;
+                operation.restart();
                 self.repeat_long_answer();
             }
             Step::Ended => self.close(None, false),

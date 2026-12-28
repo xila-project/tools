@@ -213,18 +213,23 @@ impl Operation {
         )
     }
 
-    /// Forget the frames of a long answer.
-    pub(crate) fn restart(&mut self) {
+    /// Forget the frames of a long answer. Return whether the answer is a long one.
+    pub(crate) fn restart(&mut self) -> bool {
         match self {
             Self::Describe(identity) => *identity = Identity::default(),
             Self::List { entries, .. } => entries.clear(),
-            Self::Read { content, .. } => content.clear(),
+            Self::Read {
+                content,
+                measured: true,
+                ..
+            } => content.clear(),
             Self::Screenshot { screenshot, pixels } => {
                 *screenshot = None;
                 pixels.clear();
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// Use one frame of the answer that is not a failure. `status` is the one of

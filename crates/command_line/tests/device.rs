@@ -871,7 +871,7 @@ fn a_person_types_a_new_password_two_times() {
         assert!(!text.contains(&password));
         child
     };
-    let child = enter("another");
+    let child = enter(&password[1..]);
     failed(
         child.wait_with_output().unwrap(),
         "The two passwords are different.",
@@ -936,6 +936,41 @@ fn a_serial_line_refuses_credentials_that_need_a_long_frame() {
             .args(["--user", "alice", "--password-file", &file, "enable"])
             .output();
         failed(output.unwrap(), "are too long for this connection");
+    });
+}
+
+#[test]
+fn a_program_that_does_not_exist_stops_the_command() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "missing",
+                arguments: "",
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::NotFound,
+                text: "The program does not exist.",
+            });
+            responder.interrupt();
+        });
+        let output = device(&port, &["run", "missing"]);
+        failed(output, "The program does not exist.");
+    });
+}
+
+/// The setting is a file on the device, and a second `enable` changes nothing.
+#[test]
+fn a_device_that_allows_sessions_needs_no_request_to_enable_them() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.end();
+        });
+        let output = successful(device(&port, &["enable"]));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("allows management sessions"));
     });
 }
 
