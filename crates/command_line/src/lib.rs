@@ -22,7 +22,7 @@ use image::{Geometry, Profile, ProfileSources};
 use std::{io, path::Path};
 
 /// Result of a command: any failure is reported as a boxed error.
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T, Error = Box<dyn std::error::Error>> = std::result::Result<T, Error>;
 
 /// Xila developer tools.
 #[derive(Debug, GetArgs)]

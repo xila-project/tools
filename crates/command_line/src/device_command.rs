@@ -1,23 +1,26 @@
 use std::{
     fs::{File, Metadata},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     time::Duration,
 };
 
-use console::{EntryKind, Session, TransportKind};
+use console::{Answer, EntryKind, FrameLimit, Identity, Password, SessionState, Status};
 use getargs_derive::{GetArgs, Subcommand};
 
 use crate::Result;
 
+mod connection;
 mod directory;
 mod transport;
+use connection::{Connection, Failure};
 use directory::DirectoryContent;
 use transport::{Cancellation, Port};
 
-type DeviceSession = Session<Port>;
-
-/// Work with an authenticated Xila console.
+/// Identify a connected device, sign in, copy files and run programs.
+///
+/// Without `--user`, the command uses the login of the person on the device
+/// console. With it, the device must be at its login prompt.
 #[derive(Debug, GetArgs)]
 pub struct DeviceCommandLine<'a> {
     /// Serial port or pseudo terminal path.
@@ -32,12 +35,33 @@ pub struct DeviceCommandLine<'a> {
     /// Allow full frames on a pseudo terminal.
     #[arg(long)]
     pseudo_terminal: bool,
+    /// Sign in with this account. The command asks for the password.
+    #[arg(long, value_name = "NAME")]
+    user: Option<&'a str>,
+    /// Read the password from the first line of this file.
+    #[arg(long, value_name = "FILE")]
+    password_file: Option<&'a str>,
     #[command(subcommand)]
     command: DeviceCommand<'a>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum DeviceCommand<'a> {
+    /// Show the board, its firmware and the state of the session.
+    ///
+    /// This needs no sign-in. The storage values show only after a sign-in.
+    Identify,
+    /// Create the first account of the device, a member of the group `sudo`.
+    ///
+    /// The command asks for a new password, or reads `--password-file`. The
+    /// device refuses this when an account exists.
+    CreateFirstAccount {
+        #[arg(value_name = "NAME")]
+        name: &'a str,
+    },
+    /// Allow management sessions on the device. This setting stays after a
+    /// restart.
+    Enable,
     /// Copy a local file to the device.
     ///
     /// A new device file gets the permission bits of SOURCE. An existing device
@@ -101,7 +125,6 @@ pub enum DeviceCommand<'a> {
 /// A local file to copy to the device.
 struct Upload {
     input: File,
-    size: u64,
     /// Bits of `--mode`.
     given: Option<u16>,
     /// Bits of the local file.
@@ -127,34 +150,40 @@ impl Upload {
         }
         Ok(Self {
             input,
-            size: metadata.len(),
             given,
             source: permission_bits(&metadata),
         })
     }
 
-    fn send(mut self, session: &mut DeviceSession, remote: &str) -> io::Result<()> {
-        let size = self.size;
+    fn send(mut self, connection: &mut Connection, remote: &str) -> Result<(), Failure> {
         // The device keeps the bits of a file that it replaces when the
         // request has no mode.
         let mode = match self.given {
             Some(mode) => Some(mode),
             None => match self.source {
-                Some(mode) if !is_file(session, remote)? => Some(mode),
+                Some(mode) if !is_file(connection, remote)? => Some(mode),
                 _ => None,
             },
         };
+        let mut content = Vec::new();
+        self.input.read_to_end(&mut content)?;
+        let size = content.len();
         match mode {
             Some(mode) => eprintln!("Uploading {size} bytes with mode {mode:03o}."),
             None => eprintln!("Uploading {size} bytes."),
         }
-        session.push(remote, size, mode, &mut self.input, progress("Sent"))?;
+        connection.session.write(remote, content, mode)?;
+        connection.wait(&mut io::sink(), progress("Sent"))?;
         eprintln!("Uploaded and verified {size} bytes.");
         Ok(())
     }
 }
 
 enum PreparedCommand<'a> {
+    Identify,
+    /// `prepare_session` creates the account.
+    CreateFirstAccount,
+    Enable,
     Push(&'a str, Upload),
     PushDirectory(DirectoryContent),
     Pull(&'a str, &'a str, tempfile::NamedTempFile),
@@ -165,8 +194,11 @@ enum PreparedCommand<'a> {
 }
 
 impl<'a> PreparedCommand<'a> {
-    fn prepare(command: DeviceCommand<'a>) -> io::Result<Self> {
+    fn prepare(command: DeviceCommand<'a>) -> Result<Self> {
         Ok(match command {
+            DeviceCommand::Identify => Self::Identify,
+            DeviceCommand::CreateFirstAccount { .. } => Self::CreateFirstAccount,
+            DeviceCommand::Enable => Self::Enable,
             DeviceCommand::Push {
                 mode,
                 source,
@@ -188,7 +220,8 @@ impl<'a> PreparedCommand<'a> {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         "The local destination already exists.",
-                    ));
+                    )
+                    .into());
                 }
                 let parent = Path::new(destination)
                     .parent()
@@ -207,54 +240,143 @@ impl<'a> PreparedCommand<'a> {
         })
     }
 
-    fn execute(self, session: &mut DeviceSession, cancellation: Cancellation) -> io::Result<i32> {
+    /// Whether the command accepts this state of the session. The device checks
+    /// the rights of each request.
+    fn check(&self, state: SessionState) -> Result<()> {
+        Err(match (self, state) {
+            (Self::Identify, _) | (Self::Enable, SessionState::Disabled) => return Ok(()),
+            (Self::CreateFirstAccount, _) => {
+                "The device already has an account. Sign in with `--user NAME`."
+            }
+            (_, SessionState::AccountRequired) => {
+                "The device has no account. Create the first one with `create-first-account NAME`."
+            }
+            (_, SessionState::SignInRequired) => {
+                "Nobody is logged in on the device. Sign in with `--user NAME`."
+            }
+            (_, SessionState::Disabled) => {
+                "The device does not allow management sessions. Allow them with `enable`."
+            }
+            (_, SessionState::Unprivileged | SessionState::Privileged) => return Ok(()),
+        }
+        .into())
+    }
+
+    fn execute(
+        self,
+        connection: &mut Connection,
+        cancellation: Cancellation,
+    ) -> Result<i32, Failure> {
         let mut output = io::stdout().lock();
         match self {
-            Self::Push(remote, upload) => upload.send(session, remote)?,
+            Self::Identify => {
+                connection.session.describe()?;
+                if let Answer::Identity(identity) = connection.answer()? {
+                    write_identity(&mut output, identity, connection.session.status())?;
+                }
+            }
+            Self::CreateFirstAccount => {}
+            Self::Enable => {
+                if connection.state() == Some(SessionState::Disabled) {
+                    connection.session.enable()?;
+                    connection.answer()?;
+                }
+                eprintln!("The device allows management sessions.");
+            }
+            Self::Push(remote, upload) => upload.send(connection, remote)?,
             Self::PushDirectory(content) => {
                 for directory in &content.directories {
-                    directory::create(session, directory)?;
+                    directory::create(connection, directory)?;
                 }
                 for (local, remote) in &content.files {
                     eprintln!("Copying to {remote}.");
-                    Upload::open(local, None)?.send(session, remote)?;
+                    Upload::open(local, None)?.send(connection, remote)?;
                 }
             }
             Self::Pull(remote, local, mut file) => {
                 eprintln!("Downloading {remote}.");
-                let size = session.pull(remote, &mut file, progress("Received"))?;
+                connection.session.read(remote)?;
+                let answer = connection.wait(&mut io::sink(), progress("Received"))?;
                 cancellation.check()?;
-                file.persist_noclobber(local).map_err(|error| error.error)?;
-                eprintln!("Downloaded and verified {size} bytes.");
+                if let Answer::Content(content) = answer {
+                    file.write_all(&content)?;
+                    file.persist_noclobber(local).map_err(|error| error.error)?;
+                    eprintln!("Downloaded and verified {} bytes.", content.len());
+                }
             }
-            Self::List(remote) => session.list(remote, |name, statistics| {
-                writeln!(
-                    output,
-                    "{:?}\t{}\t{name:?}",
-                    statistics.kind, statistics.size
-                )
-            })?,
+            Self::List(remote) => {
+                connection.session.list(remote)?;
+                if let Answer::Entries(entries) = connection.answer()? {
+                    for entry in entries {
+                        let statistics = entry.statistics;
+                        writeln!(
+                            output,
+                            "{:?}\t{}\t{:?}",
+                            statistics.kind, statistics.size, entry.name
+                        )?;
+                    }
+                }
+            }
             Self::Metadata(remote) => {
-                let statistics = session.statistics(remote)?;
-                writeln!(output, "{:?}\t{}", statistics.kind, statistics.size)?;
+                connection.session.statistics(remote)?;
+                if let Answer::Statistics(statistics) = connection.answer()? {
+                    writeln!(output, "{:?}\t{}", statistics.kind, statistics.size)?;
+                }
             }
-            Self::Remove(remote) => session.remove(remote)?,
+            Self::Remove(remote) => {
+                connection.session.remove(remote)?;
+                connection.answer()?;
+            }
             Self::Run(executable, arguments) => {
-                return session.run(executable, &arguments, &mut output);
+                return connection.run(executable, &arguments, &mut output);
             }
         }
         Ok(0)
     }
 }
 
+/// Write one line for each value that the device gives.
+fn write_identity(
+    output: &mut impl Write,
+    identity: Identity,
+    status: Option<Status>,
+) -> io::Result<()> {
+    let size = |size: Option<u64>| size.map(|size| size.to_string());
+    let state = status.map(|status| {
+        match status.state {
+            SessionState::AccountRequired => "no account exists",
+            SessionState::SignInRequired => "nobody is logged in",
+            SessionState::Disabled => "management sessions are not allowed",
+            SessionState::Unprivileged => "read only",
+            SessionState::Privileged => "all rights",
+        }
+        .into()
+    });
+    for (name, value) in [
+        ("board", identity.board),
+        ("version", identity.version),
+        ("commit", identity.commit),
+        ("build date", identity.build_date),
+        ("target", identity.target),
+        ("flash layout", identity.flash_layout),
+        ("locale", identity.locale),
+        ("storage size", size(identity.storage_size)),
+        ("storage free", size(identity.storage_free)),
+        ("session", state),
+    ] {
+        if let Some(value) = value {
+            writeln!(output, "{name}\t{value}")?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `remote` is a file on the device. The session stays usable when
 /// nothing has this path.
-fn is_file(session: &mut DeviceSession, remote: &str) -> io::Result<bool> {
-    match session.statistics(remote) {
-        Ok(statistics) => Ok(statistics.kind == EntryKind::File),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+fn is_file(connection: &mut Connection, remote: &str) -> Result<bool, Failure> {
+    Ok(connection
+        .find(remote)?
+        .is_some_and(|statistics| statistics.kind == EntryKind::File))
 }
 
 fn parse_mode(text: &str) -> io::Result<u16> {
@@ -281,55 +403,138 @@ fn permission_bits(_: &Metadata) -> Option<u16> {
     None
 }
 
+/// Read the password of `user` from `file`, or from the terminal without an echo.
+fn read_password(user: &str, file: Option<&str>, is_new: bool) -> Result<Password> {
+    let password = if let Some(path) = file {
+        read_password_file(path)
+            .map_err(|error| format!("Cannot read the password file {path}: {error}"))?
+    } else {
+        let ask = |text: String| match rpassword::prompt_password(text) {
+            Ok(password) => Ok(Password::from(password)),
+            Err(error) => Err(format!(
+                "Cannot read the password from the terminal: {error}. Without a terminal, use `--password-file`."
+            )),
+        };
+        let password = ask(format!("Password of {user} on the device: "))?;
+        if is_new && ask(format!("Password of {user} again: "))? != password {
+            return Err("The two passwords are different.".into());
+        }
+        password
+    };
+    if password.is_empty() {
+        return Err("The password is empty.".into());
+    }
+    Ok(password)
+}
+
+fn read_password_file(path: &str) -> io::Result<Password> {
+    let mut file = File::open(path)?;
+    #[cfg(unix)]
+    if permission_bits(&file.metadata()?).is_some_and(|bits| bits & 0o044 != 0) {
+        eprintln!("Warning: other users of this computer can read the password file {path}.");
+    }
+    let mut content = String::new();
+    let result = file.read_to_string(&mut content);
+    // Overwrites the content after an error too.
+    let mut password = Password::from(content);
+    result?;
+    password.keep_first_line();
+    Ok(password)
+}
+
+/// Create the first account or sign in when the user asks for it, and check that
+/// the command can run.
+fn prepare_session(
+    connection: &mut Connection,
+    command: &PreparedCommand<'_>,
+    credentials: Option<(&str, Password)>,
+) -> Result<()> {
+    let creates_account = matches!(command, PreparedCommand::CreateFirstAccount);
+    match (connection.state(), credentials) {
+        (Some(SessionState::AccountRequired), Some((user, password))) if creates_account => {
+            connection.session.create_first_account(user, password)?;
+            connection.answer()?;
+            eprintln!("Created the account {user}.");
+            return Ok(());
+        }
+        (Some(SessionState::SignInRequired), Some((user, password))) if !creates_account => {
+            connection.session.authenticate(user, password)?;
+            connection.answer()?;
+        }
+        (state, Some(_)) if !creates_account && state != Some(SessionState::AccountRequired) => {
+            return Err(
+                "A person is logged in on the device console. Log out there, or omit `--user`."
+                    .into(),
+            );
+        }
+        // `check` gives the reason when the command cannot run.
+        _ => {}
+    }
+    connection
+        .state()
+        .map_or(Ok(()), |state| command.check(state))
+}
+
 pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     if arguments.timeout == 0 || arguments.baud_rate == 0 {
         return Err("The baud rate and timeout must be greater than zero.".into());
     }
+    let new_user = match arguments.command {
+        DeviceCommand::CreateFirstAccount { name } => Some(name),
+        _ => None,
+    };
+    if new_user.is_some() && arguments.user.is_some() {
+        return Err("`create-first-account` signs in with the new account. Omit `--user`.".into());
+    }
+    let user = new_user.or(arguments.user);
+    if user.is_none() && arguments.password_file.is_some() {
+        return Err("`--password-file` needs `--user`.".into());
+    }
     let cancellation = Cancellation::listen()?;
     let command = PreparedCommand::prepare(arguments.command)?;
-    let timeout = Duration::from_secs(u64::from(arguments.timeout));
-    let transport_kind = if arguments.pseudo_terminal {
-        TransportKind::PseudoTerminal
-    } else {
-        TransportKind::Serial
+    // Not a part of `command`: the command writes its values to the terminal.
+    let credentials = match user {
+        Some(user) => {
+            let password = read_password(user, arguments.password_file, new_user.is_some())?;
+            Some((user, password))
+        }
+        None => None,
     };
     let port = Port::open(arguments.port, arguments.baud_rate, cancellation)
         .map_err(|error| format!("Cannot open {}: {error}", arguments.port))?;
-    let mut session = Session::start_on_console_with_transport(port, transport_kind, timeout)
-        .map_err(|error| {
-            if console::is_no_shell_prompt(&error) {
-                format!(
-                    "No shell prompt on {}. Log in on the device console first.",
-                    arguments.port
-                )
-            } else {
-                format!("Cannot start the transfer session: {error}")
-            }
-        })?;
-    match command
-        .execute(&mut session, cancellation)
-        .and_then(|status| {
-            cancellation.check()?;
-            Ok(status)
-        }) {
-        Ok(status) => {
-            session.finish().map_err(transfer_error)?;
-            if status != 0 {
-                return Err(format!("The device executable exited with status {status}.").into());
-            }
-            Ok(())
-        }
+    let frame_limit = if arguments.pseudo_terminal {
+        FrameLimit::Long
+    } else {
+        FrameLimit::Short
+    };
+    let timeout = Duration::from_secs(u64::from(arguments.timeout));
+    let mut connection = Connection::new(port, frame_limit, timeout);
+    let result = open(&mut connection, arguments.port).and_then(|()| {
+        prepare_session(&mut connection, &command, credentials)?;
+        let status = command.execute(&mut connection, cancellation)?;
+        cancellation.check()?;
+        connection.end()?;
+        Ok(status)
+    });
+    match result {
+        Ok(0) => Ok(()),
+        Ok(status) => Err(format!("The device executable exited with status {status}.").into()),
         Err(error) => {
-            let _ = session.interrupt();
-            Err(transfer_error(error))
+            connection.interrupt();
+            Err(error)
         }
     }
 }
 
-fn transfer_error(error: io::Error) -> Box<dyn std::error::Error> {
-    match error.kind() {
-        io::ErrorKind::TimedOut => format!("The device transfer timed out: {error}").into(),
-        _ => error.into(),
+fn open(connection: &mut Connection, port: &str) -> Result<()> {
+    connection.session.open()?;
+    match connection.answer() {
+        Ok(_) => Ok(()),
+        Err(Failure::Session(console::Error::NoAnswer)) => Err(format!(
+            "No answer on {port}. Check the port. The firmware must have console management with protocol version 5. A device with another program on its console does not answer."
+        )
+        .into()),
+        Err(error) => Err(format!("Cannot start a session on {port}: {error}").into()),
     }
 }
 
