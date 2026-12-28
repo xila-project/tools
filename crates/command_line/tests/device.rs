@@ -9,24 +9,47 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use console_protocol::{
     EntryKind, Event, FailureCode, HashAlgorithm, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message,
-    Services, VERSION, encode_frame,
+    NO_REQUEST, Password, Services, SessionState, VERSION, encode_frame, property,
 };
 use serialport::{SerialPort, TTYPort};
 use sha2::{Digest, Sha256};
 
 const REMOTE: &str = "/temporary/test.bin";
+const HELLO: Message<'static> = Message::Hello {
+    minimum_version: VERSION,
+    maximum_version: VERSION,
+};
+
+fn welcome(state: SessionState) -> Message<'static> {
+    Message::Welcome {
+        version: VERSION,
+        state,
+        maximum_data: MAXIMUM_DATA as u16,
+        services: Services {
+            file_transfer: matches!(state, SessionState::Privileged | SessionState::Unprivileged),
+            debugging: false,
+        },
+    }
+}
 
 struct Responder {
     port: BufReader<TTYPort>,
     decoder: LineDecoder,
+    /// Number of the last request.
+    number: u8,
 }
 
 impl Responder {
     fn send(&mut self, message: Message<'_>) {
+        self.send_numbered(self.number, message);
+    }
+
+    fn send_numbered(&mut self, number: u8, message: Message<'_>) {
         let mut line = [0; MAXIMUM_LINE];
-        let length = encode_frame(&message, &mut line).unwrap();
+        let length = encode_frame(number, &message, &mut line).unwrap();
         self.port.get_mut().write_all(&line[..length]).unwrap();
     }
 
@@ -38,7 +61,9 @@ impl Responder {
                 frame: Some(frame), ..
             }) = self.decoder.push(byte[0])
             {
-                assert_eq!(frame.unwrap(), message);
+                let frame = frame.unwrap();
+                assert_eq!(frame.message, Ok(message));
+                self.number = frame.number;
                 return;
             }
         }
@@ -60,15 +85,10 @@ impl Responder {
         assert_eq!(line, expected);
     }
 
-    /// The program asks for a shell prompt with a carriage return.
-    fn expect_probe(&mut self) {
-        let mut byte = [0];
-        self.port.read_exact(&mut byte).unwrap();
-        assert_eq!(&byte, b"\r");
-    }
-
+    /// A person is logged in: the shell does not know the frame, and shows its
+    /// prompt again.
     fn expect_start(&mut self) {
-        self.expect_probe();
+        self.expect(HELLO);
         self.text(b"\r\ntester@xila:/$ \x1b7");
         self.expect_line("transfer serve\n");
     }
@@ -76,15 +96,25 @@ impl Responder {
     fn greet(&mut self) {
         self.expect_start();
         self.text(b"transfer serve\r\nConsole log ");
-        self.send(Message::Welcome {
-            version: VERSION,
-            privileged: true,
-            maximum_data: MAXIMUM_DATA as u16,
-            services: Services {
-                file_transfer: true,
-                debugging: false,
-            },
+        self.send_numbered(NO_REQUEST, welcome(SessionState::Privileged));
+        self.expect(HELLO);
+        self.send(welcome(SessionState::Privileged));
+    }
+
+    /// Nobody is logged in: the board answers at its login prompt.
+    fn greet_at_login(&mut self, state: SessionState) {
+        self.expect(HELLO);
+        self.send(welcome(state));
+    }
+
+    /// The host asks for the size before it reads a file.
+    fn expect_read(&mut self, size: usize) {
+        self.expect(Message::Statistics { path: REMOTE });
+        self.send(Message::FileStatistics {
+            kind: EntryKind::File,
+            size: size as u64,
         });
+        self.expect(Message::Read { path: REMOTE });
     }
 
     /// `push` asks about its destination, and nothing has this path.
@@ -151,6 +181,7 @@ fn pseudo_terminal() -> (Responder, TTYPort, String) {
     let responder = Responder {
         port: BufReader::new(controller),
         decoder: LineDecoder::new(),
+        number: 0,
     };
     (responder, terminal, name)
 }
@@ -227,7 +258,7 @@ fn the_command_line_uses_the_console_protocol() {
             responder.end();
 
             responder.greet();
-            responder.expect(Message::Read { path: REMOTE });
+            responder.expect_read(content.len());
             for chunk in content.chunks(MAXIMUM_DATA) {
                 responder.send(Message::Data { data: chunk });
             }
@@ -459,19 +490,24 @@ fn a_failed_download_leaves_no_local_file() {
     thread::scope(|scope| {
         scope.spawn(move || {
             responder.greet();
-            responder.expect(Message::Read { path: REMOTE });
-            responder.send(Message::Data {
-                data: b"wrong content",
-            });
-            responder.send(Message::DataEnd {
-                algorithm: HashAlgorithm::Sha256,
-                digest: [0; 32],
-            });
+            responder.expect_read(13);
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    responder.expect(Message::Read { path: REMOTE });
+                }
+                responder.send(Message::Data {
+                    data: b"wrong content",
+                });
+                responder.send(Message::DataEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: [0; 32],
+                });
+            }
             responder.interrupt();
         });
         failed(
             device(&port, &["pull", REMOTE, downloaded.to_str().unwrap()]),
-            "SHA-256 digest does not match",
+            "The data arrived with an error each time",
         );
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
     });
@@ -509,35 +545,30 @@ fn the_command_line_reports_session_errors() {
         unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &settings) },
         0
     );
-    // At a login prompt, the program types a carriage return and nothing else.
+    // At the login prompt of a board without a responder, the program sends one
+    // frame and nothing else.
     thread::scope(|scope| {
         scope.spawn(|| {
-            responder.expect_probe();
+            responder.expect(HELLO);
             responder.text(b"User name: ");
         });
-        failed(
-            device(&port, &["metadata", REMOTE]),
-            "Log in on the device console first",
-        );
+        failed(device(&port, &["metadata", REMOTE]), "No answer on");
     });
     assert!(responder.port.buffer().is_empty());
     assert_eq!(
         responder.port.get_ref().bytes_to_read().unwrap(),
         0,
-        "the program typed more than a carriage return"
+        "the program sent more than one frame"
     );
     // The port must still release DTR and RTS when it closes.
     assert_ne!(terminal_settings(&terminal).c_cflag & libc::HUPCL, 0);
     thread::scope(|scope| {
         let worker = scope.spawn(move || {
             responder.expect_start();
-            responder.send(Message::Welcome {
-                version: VERSION - 1,
-                privileged: false,
-                maximum_data: MAXIMUM_DATA as u16,
-                services: Services::default(),
-            });
-            // Version 3 sends no other answer.
+            // The greeting of version 4 has no number.
+            let mut greeting = vec![0x81, 4, 1, 0, 2, 1];
+            greeting.extend(console_protocol::crc32(&greeting).to_le_bytes());
+            responder.text(format!("~XC{}\n", STANDARD.encode(greeting)).as_bytes());
             responder.interrupt();
             responder.greet();
             responder.expect(Message::Remove { path: REMOTE });
@@ -577,12 +608,12 @@ fn the_command_line_reports_session_errors() {
         failed(device(&port, &pull), "No such file or directory");
         failed(
             device(&port, &stat),
-            "The device is older. Update the firmware of the device.",
+            "The device is older. Update the firmware of the device",
         );
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
         let push = ["push", existing.to_str().unwrap(), REMOTE];
         failed(device(&port, &push), "Permission denied");
-        failed(device(&port, &stat), "The device transfer timed out");
+        failed(device(&port, &stat), "The device did not send a response");
         worker.join().unwrap();
     });
 }
@@ -602,12 +633,7 @@ fn a_timeout_after_the_shell_prompt_reports_the_missing_greeting() {
         let output = device(&port, &["metadata", REMOTE]);
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            error.contains("Cannot start the transfer session"),
-            "{error}"
-        );
-        assert!(error.contains("did not send a response"), "{error}");
-        assert!(!error.contains("No shell prompt"), "{error}");
+        assert!(error.contains("No answer on"), "{error}");
     });
 }
 
@@ -634,7 +660,7 @@ fn control_c_discards_an_incomplete_transfer() {
         .spawn()
         .unwrap();
     responder.greet();
-    responder.expect(Message::Read { path: REMOTE });
+    responder.expect_read(100);
     responder.send(Message::Data {
         data: b"partial file",
     });
@@ -679,4 +705,164 @@ fn control_c_discards_an_incomplete_transfer() {
     });
     responder.end();
     successful(child.wait_with_output().unwrap());
+}
+
+/// Write a password that exists only for the time of the test.
+fn password_file(directory: &std::path::Path) -> (String, String) {
+    let password = format!("test-{:?}", std::time::Instant::now());
+    let path = directory.join("password");
+    // A person writes this file with a text editor.
+    fs::write(&path, format!("{password}\r\n")).unwrap();
+    (password, path.to_str().unwrap().into())
+}
+
+#[test]
+fn identify_needs_no_account() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet_at_login(SessionState::SignInRequired);
+            responder.expect(Message::Describe);
+            for (identifier, value) in [
+                (property::BOARD, "test-board"),
+                (property::FLASH_LAYOUT, "sha256:00"),
+            ] {
+                responder.send(Message::Property { identifier, value });
+            }
+            responder.send(Message::Done);
+            responder.end();
+            responder
+        });
+        let output = successful(device(&port, &["identify"]));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "board\ttest-board\nflash layout\tsha256:00\nsession\tnobody is logged in\n"
+        );
+    });
+}
+
+#[test]
+fn a_host_signs_in_and_allows_management_sessions() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (password, file) = password_file(scratch.path());
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let command = |arguments: &[&str]| {
+        let mut command = device_command(&port, &["--password-file", &file]);
+        command.args(arguments).output().unwrap()
+    };
+    thread::scope(|scope| {
+        let password = &password;
+        let worker = scope.spawn(move || {
+            let credentials = |creates_account| {
+                let (user_name, password) = ("alice", Password(password));
+                if creates_account {
+                    Message::CreateFirstAccount {
+                        user_name,
+                        password,
+                    }
+                } else {
+                    Message::Authenticate {
+                        user_name,
+                        password,
+                    }
+                }
+            };
+            for (locked, creates_account) in [
+                (SessionState::AccountRequired, true),
+                (SessionState::SignInRequired, false),
+            ] {
+                // The password follows a second `Hello`.
+                responder.greet_at_login(locked);
+                responder.greet_at_login(locked);
+                responder.expect(credentials(creates_account));
+                responder.send(welcome(SessionState::Disabled));
+                if !creates_account {
+                    responder.expect(Message::Enable);
+                    responder.send(welcome(SessionState::Privileged));
+                }
+                responder.end();
+            }
+            for _ in 0..2 {
+                responder.greet_at_login(SessionState::SignInRequired);
+            }
+            responder.expect(credentials(false));
+            responder.send(Message::Failure {
+                code: FailureCode::AuthenticationFailed,
+                text: "Sign-in failed.",
+            });
+            responder.interrupt();
+            responder
+        });
+        successful(command(&["create-first-account", "alice"]));
+        successful(command(&["--user", "alice", "enable"]));
+        let output = command(&["--user", "alice", "list", "/"]);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(password.as_str()));
+        failed(output, "Sign-in failed.");
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn each_state_of_the_device_has_its_advice() {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (_, file) = password_file(scratch.path());
+    let sign_in = ["--user", "alice", "--password-file", &file, "list", "/"];
+    let create = ["--password-file", &file, "create-first-account", "alice"];
+    let list = ["list", "/"];
+    let cases: [(SessionState, &[&str], &str); 7] = [
+        (
+            SessionState::AccountRequired,
+            &list,
+            "create-first-account NAME",
+        ),
+        (
+            SessionState::AccountRequired,
+            &sign_in,
+            "create-first-account NAME",
+        ),
+        (
+            SessionState::SignInRequired,
+            &list,
+            "Sign in with `--user NAME`",
+        ),
+        (
+            SessionState::SignInRequired,
+            &create,
+            "already has an account",
+        ),
+        (SessionState::Disabled, &list, "Allow them with `enable`"),
+        (SessionState::Privileged, &create, "already has an account"),
+        (SessionState::Privileged, &sign_in, "Log out there"),
+    ];
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    for (state, arguments, advice) in cases {
+        responder = thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                responder.greet_at_login(state);
+                responder.interrupt();
+                responder
+            });
+            failed(device(&port, arguments), advice);
+            worker.join().unwrap()
+        });
+    }
+    // These need no device.
+    let missing = scratch.path().join("missing");
+    let missing = missing.to_str().unwrap();
+    for (arguments, diagnostic) in [
+        (
+            &["--password-file", &file, "list", "/"][..],
+            "needs `--user`",
+        ),
+        (
+            &["--user", "a", "create-first-account", "b"],
+            "Omit `--user`",
+        ),
+        (
+            &["--user", "a", "--password-file", missing, "enable"],
+            "Cannot read the password file",
+        ),
+    ] {
+        failed(device(missing, arguments), diagnostic);
+    }
 }

@@ -1,0 +1,169 @@
+use std::{
+    fmt,
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
+
+use console::{
+    Answer, Error, Event, FailureCode, FileStatistics, FrameLimit, Options, Session, SessionState,
+};
+
+use super::transport::Port;
+
+/// Why a request has no result.
+#[derive(Debug)]
+pub(super) enum Failure {
+    /// The device or the session refuses the request.
+    Session(Error),
+    /// The port, a local file or the user stops the request.
+    Local(io::Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::Local(error)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session(error) => error.fmt(formatter),
+            Self::Local(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// A session on a port. Each method waits for the end of its request.
+pub(super) struct Connection {
+    pub(super) session: Session,
+    port: Port,
+    start: Instant,
+    /// Longest time without output of a program.
+    silence: Duration,
+}
+
+impl Connection {
+    pub(super) fn new(port: Port, frame_limit: FrameLimit, timeout: Duration) -> Self {
+        Self {
+            session: Session::new(Options {
+                frame_limit,
+                answer_timeout: timeout,
+                // The user selects the file, and this computer has the memory.
+                maximum_size: u64::MAX,
+            }),
+            port,
+            start: Instant::now(),
+            silence: timeout,
+        }
+    }
+
+    pub(super) fn state(&self) -> Option<SessionState> {
+        self.session.status().map(|status| status.state)
+    }
+
+    /// Wait for the answer to the present request.
+    pub(super) fn answer(&mut self) -> Result<Answer, Failure> {
+        self.wait(&mut io::sink(), |_| ())
+    }
+
+    /// Wait for the answer to the present request. Console text goes to `text`.
+    pub(super) fn wait(
+        &mut self,
+        text: &mut dyn Write,
+        mut progress: impl FnMut(u64),
+    ) -> Result<Answer, Failure> {
+        let mut buffer = [0; 1024];
+        loop {
+            self.send()?;
+            while let Some(event) = self.session.next_event() {
+                match event {
+                    Event::Completed(answer) => return Ok(answer),
+                    Event::Failed(error) | Event::Closed(Some(error)) => return Err(error.into()),
+                    Event::Closed(None) => return Ok(Answer::Done),
+                    Event::Progress(bytes) => progress(bytes),
+                    Event::Text(line) => {
+                        text.write_all(&line)?;
+                        text.flush()?;
+                    }
+                    Event::Status(_) => {}
+                }
+            }
+            // The port returns after a short time when nothing arrives.
+            match self.port.read(&mut buffer) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "The device closed the connection.",
+                    )
+                    .into());
+                }
+                Ok(count) => self.session.receive(&buffer[..count], self.start.elapsed()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+            self.session.advance(self.start.elapsed());
+        }
+    }
+
+    fn send(&mut self) -> io::Result<()> {
+        let output = self.session.output();
+        if output.is_empty() {
+            return Ok(());
+        }
+        let result = self.port.write_all(output).and_then(|()| self.port.flush());
+        self.session.written(usize::MAX);
+        result
+    }
+
+    /// The type and the size of `path`, or [`None`] when nothing has this path.
+    pub(super) fn find(&mut self, path: &str) -> Result<Option<FileStatistics>, Failure> {
+        self.session.statistics(path)?;
+        match self.answer() {
+            Ok(Answer::Statistics(statistics)) => Ok(Some(statistics)),
+            Err(Failure::Session(Error::Refused {
+                code: FailureCode::NotFound,
+                ..
+            })) => Ok(None),
+            Ok(_) => Err(Error::Protocol.into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Run a program, write its output to `text` and return its exit status.
+    pub(super) fn run(
+        &mut self,
+        path: &str,
+        arguments: &[&str],
+        text: &mut dyn Write,
+    ) -> Result<i32, Failure> {
+        self.session.run(path, arguments, Some(self.silence))?;
+        match self.wait(text, |_| ())? {
+            Answer::Exited(status) => Ok(status),
+            _ => Err(Error::Protocol.into()),
+        }
+    }
+
+    pub(super) fn end(&mut self) -> Result<(), Failure> {
+        self.session.end()?;
+        self.answer().map(|_| ())
+    }
+
+    /// Stop the session after an error. The first error is the important one.
+    pub(super) fn interrupt(&mut self) {
+        self.session.interrupt();
+        let _ = self.send();
+    }
+}

@@ -1,0 +1,802 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use console_protocol::{
+    FailureCode, HashAlgorithm, INTERRUPT, LineDecoder, MAXIMUM_DATA, MAXIMUM_LINE, Message,
+    NO_REQUEST, VERSION,
+    debugging::{Request, Response},
+    encode_frame, property,
+};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+use super::*;
+
+const SERVICES: Services = Services {
+    file_transfer: true,
+    debugging: true,
+};
+
+/// A session and the board at the other end of its connection.
+struct Board {
+    session: Session,
+    decoder: LineDecoder,
+    now: Duration,
+    /// Number of the last request.
+    number: u8,
+}
+
+fn welcome(state: SessionState) -> Message<'static> {
+    let signed_in = matches!(state, SessionState::Unprivileged | SessionState::Privileged);
+    Message::Welcome {
+        version: VERSION,
+        state,
+        maximum_data: MAXIMUM_DATA as u16,
+        services: if signed_in {
+            SERVICES
+        } else {
+            Services::default()
+        },
+    }
+}
+
+fn line(number: u8, message: &Message<'_>) -> Vec<u8> {
+    let mut line = [0; MAXIMUM_LINE];
+    let length = encode_frame(number, message, &mut line).unwrap();
+    line[..length].to_vec()
+}
+
+fn failure(code: FailureCode) -> Message<'static> {
+    Message::Failure {
+        code,
+        text: "Reason.",
+    }
+}
+
+fn refused(code: FailureCode) -> Error {
+    Error::Refused {
+        code,
+        text: "Reason.".into(),
+    }
+}
+
+fn data_end(content: &[u8]) -> Message<'static> {
+    Message::DataEnd {
+        algorithm: HashAlgorithm::Sha256,
+        digest: Sha256::digest(content).into(),
+    }
+}
+
+/// A password that exists only for the time of the test.
+fn password(length: usize) -> String {
+    let start = std::process::id() as usize;
+    (0..length)
+        .map(|index| char::from(b'a' + ((start + index) % 26) as u8))
+        .collect()
+}
+
+impl Board {
+    fn new(options: Options) -> Self {
+        let mut session = Session::new(options);
+        session.open().unwrap();
+        session.advance(Duration::ZERO);
+        Self {
+            session,
+            decoder: LineDecoder::new(),
+            now: Duration::ZERO,
+            number: 0,
+        }
+    }
+
+    fn open(state: SessionState) -> Self {
+        Self::open_with(state, Options::default())
+    }
+
+    fn open_with(state: SessionState, options: Options) -> Self {
+        let mut board = Self::new(options);
+        board.expect(operation::HELLO);
+        board.answer(welcome(state));
+        board.expect_status(state);
+        board
+    }
+
+    /// The bytes of the session. The caller gives the time after each request.
+    fn output(&mut self) -> Vec<u8> {
+        self.session.advance(self.now);
+        let output = self.session.output().to_vec();
+        self.session.written(output.len());
+        output
+    }
+
+    /// The session sent exactly this request.
+    #[track_caller]
+    fn expect(&mut self, message: Message<'_>) {
+        let output = self.output();
+        let (last, rest) = output.split_last().expect("the session sent nothing");
+        for &byte in rest {
+            assert_eq!(self.decoder.push(byte), None);
+        }
+        let Some(console_protocol::Event::Line {
+            frame: Some(Ok(frame)),
+            ..
+        }) = self.decoder.push(*last)
+        else {
+            panic!("the session did not send one frame");
+        };
+        assert_eq!(frame.message, Ok(message));
+        self.number = frame.number;
+    }
+
+    fn answer(&mut self, message: Message<'_>) {
+        self.receive(&line(self.number, &message));
+    }
+
+    fn damaged_answer(&mut self, message: Message<'_>) {
+        let mut line = line(self.number, &message);
+        line[5] ^= 1;
+        self.receive(&line);
+    }
+
+    fn receive(&mut self, bytes: &[u8]) {
+        self.session.receive(bytes, self.now);
+    }
+
+    fn wait(&mut self, seconds: u64) {
+        self.now += Duration::from_secs(seconds);
+        self.session.advance(self.now);
+    }
+
+    #[track_caller]
+    fn expect_event(&mut self, event: Event) {
+        assert_eq!(self.session.next_event(), Some(event));
+    }
+
+    #[track_caller]
+    fn expect_answer(&mut self, answer: Answer) {
+        self.expect_event(Event::Completed(answer));
+    }
+
+    #[track_caller]
+    fn expect_status(&mut self, state: SessionState) {
+        self.expect_answer(Answer::Status(status(state)));
+    }
+
+    /// The session is closed, and it sent Control+C or nothing.
+    #[track_caller]
+    fn expect_close(&mut self, error: Option<Error>, interrupt: bool) {
+        self.expect_event(Event::Closed(error));
+        self.expect_silence();
+        assert_eq!(
+            self.output(),
+            if interrupt { &[INTERRUPT][..] } else { &[] }
+        );
+        assert_eq!(self.session.next_deadline(), None);
+        assert_eq!(self.session.status(), None);
+        assert_eq!(self.session.describe(), Err(Error::Closed));
+    }
+
+    #[track_caller]
+    fn expect_silence(&mut self) {
+        assert_eq!(self.session.next_event(), None);
+    }
+}
+
+fn status(state: SessionState) -> Status {
+    let Message::Welcome { services, .. } = welcome(state) else {
+        unreachable!()
+    };
+    Status { state, services }
+}
+
+#[test]
+fn a_session_describes_the_board_and_signs_in() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    board.session.describe().unwrap();
+    board.expect(Message::Describe);
+    for (identifier, value) in [
+        (property::BOARD, "test-board"),
+        (property::STORAGE_SIZE, "4096"),
+        (200, "of a newer board"),
+    ] {
+        board.answer(Message::Property { identifier, value });
+    }
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Identity(Identity {
+        board: Some("test-board".into()),
+        storage_size: Some(4096),
+        ..Identity::default()
+    }));
+
+    let password = password(20);
+    let authenticate = Message::Authenticate {
+        user_name: "alice",
+        password: console_protocol::Password(&password),
+    };
+    for (code, state) in [
+        (Some(FailureCode::AuthenticationFailed), None),
+        (Some(FailureCode::RetryLater), None),
+        (None, Some(SessionState::Disabled)),
+    ] {
+        board
+            .session
+            .authenticate("alice", password.clone().into())
+            .unwrap();
+        // The password follows a `Hello` with an answer.
+        board.expect(operation::HELLO);
+        board.answer(welcome(SessionState::SignInRequired));
+        board.expect(authenticate);
+        if let Some(code) = code {
+            board.answer(failure(code));
+            board.expect_event(Event::Failed(refused(code)));
+        }
+        if let Some(state) = state {
+            board.answer(welcome(state));
+            board.expect_status(state);
+        }
+    }
+    board.session.enable().unwrap();
+    board.expect(Message::Enable);
+    board.answer(welcome(SessionState::Privileged));
+    board.expect_status(SessionState::Privileged);
+    board.session.end().unwrap();
+    board.expect(Message::End);
+    board.answer(Message::Done);
+    board.expect_close(None, false);
+}
+
+#[test]
+fn the_first_account_needs_a_board_without_accounts() {
+    let password = password(8);
+    let mut board = Board::open(SessionState::AccountRequired);
+    assert_eq!(
+        board.session.authenticate("alice", password.clone().into()),
+        Err(Error::NotPermitted)
+    );
+    board
+        .session
+        .create_first_account("alice", password.clone().into())
+        .unwrap();
+    board.expect(operation::HELLO);
+    board.answer(welcome(SessionState::AccountRequired));
+    board.expect(Message::CreateFirstAccount {
+        user_name: "alice",
+        password: console_protocol::Password(&password),
+    });
+    board.answer(welcome(SessionState::Privileged));
+    board.expect_status(SessionState::Privileged);
+
+    // Another person created the account before the request.
+    let mut board = Board::open(SessionState::AccountRequired);
+    board
+        .session
+        .create_first_account("alice", password.clone().into())
+        .unwrap();
+    board.expect(operation::HELLO);
+    board.answer(welcome(SessionState::SignInRequired));
+    board.expect_event(Event::Status(status(SessionState::SignInRequired)));
+    board.expect_event(Event::Failed(Error::NotPermitted));
+    assert_eq!(board.output(), b"");
+}
+
+#[test]
+fn credentials_must_fit_in_a_frame() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    let long = password(200);
+    assert_eq!(
+        board.session.authenticate("alice", long.clone().into()),
+        Err(Error::CredentialsTooLong)
+    );
+    assert_eq!(board.output(), b"");
+    let options = Options {
+        frame_limit: FrameLimit::Long,
+        ..Options::default()
+    };
+    let mut board = Board::open_with(SessionState::SignInRequired, options);
+    board
+        .session
+        .authenticate("alice", long.clone().into())
+        .unwrap();
+}
+
+/// Neither an error nor the debug text of an event shows the password, and the
+/// session keeps no copy.
+#[test]
+fn a_password_does_not_stay_in_the_session() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    board
+        .session
+        .authenticate("alice", password(20).into())
+        .unwrap();
+    board.expect(operation::HELLO);
+    board.answer(welcome(SessionState::SignInRequired));
+    let output = board.session.output().len();
+    assert!(output > 20);
+    let half = output / 2;
+    let rest = board.session.output()[half..].to_vec();
+    board.session.written(half);
+    assert_eq!(board.session.output(), rest);
+    board.session.written(output);
+    assert_eq!(board.session.output(), b"");
+    board.number += 1;
+    board.answer(failure(FailureCode::AuthenticationFailed));
+    // No repeat of the credentials after the answer.
+    board.wait(3);
+    board.expect(operation::HELLO);
+}
+
+#[test]
+fn the_state_and_the_services_limit_the_requests() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    let session = &mut board.session;
+    assert_eq!(session.enable(), Err(Error::NotPermitted));
+    assert_eq!(session.list("/"), Err(Error::NotPermitted));
+    assert_eq!(session.read("/file"), Err(Error::NotPermitted));
+    assert_eq!(session.run("program", &[], None), Err(Error::NotPermitted));
+    assert_eq!(session.screenshot(), Err(Error::NotPermitted));
+
+    let mut board = Board::new(Options::default());
+    board.expect(operation::HELLO);
+    board.answer(Message::Welcome {
+        version: VERSION,
+        state: SessionState::Privileged,
+        maximum_data: 64,
+        services: Services::default(),
+    });
+    let session = &mut board.session;
+    assert_eq!(session.list("/"), Err(Error::Unsupported));
+    assert_eq!(session.screenshot(), Err(Error::Unsupported));
+
+    let mut board = Board::open(SessionState::Privileged);
+    let session = &mut board.session;
+    assert_eq!(
+        session.authenticate("a", String::new().into()),
+        Err(Error::NotPermitted)
+    );
+    let mode = Some(0o4755);
+    assert_eq!(
+        session.write("/file", vec![], mode),
+        Err(Error::InvalidArgument)
+    );
+    for arguments in [&[""][..], &["a\0b"]] {
+        assert_eq!(
+            session.run("program", arguments, None),
+            Err(Error::InvalidArgument)
+        );
+    }
+    assert_eq!(session.list(&"a".repeat(200)), Err(Error::TooLong));
+    session.statistics("/file").unwrap();
+    assert_eq!(session.list("/"), Err(Error::Busy));
+}
+
+#[test]
+fn a_file_is_written_in_frames_that_fit_the_connection() {
+    for (frame_limit, block) in [(FrameLimit::Short, 176), (FrameLimit::Long, MAXIMUM_DATA)] {
+        let options = Options {
+            frame_limit,
+            ..Options::default()
+        };
+        let mut board = Board::open_with(SessionState::Privileged, options);
+        for content in [vec![], vec![7; 1190]] {
+            board
+                .session
+                .write("/file", content.clone(), Some(0o640))
+                .unwrap();
+            board.expect(Message::WriteBegin {
+                path: "/file",
+                size: content.len() as u64,
+                mode: Some(0o640),
+            });
+            board.answer(Message::Done);
+            let mut written = 0;
+            for data in content.chunks(block) {
+                assert!(board.session.output().len() <= frame_limit_of(frame_limit));
+                board.expect(Message::WriteData { data });
+                board.expect_silence();
+                board.answer(Message::Done);
+                written += data.len() as u64;
+                board.expect_event(Event::Progress(written));
+            }
+            board.expect(Message::WriteEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest: Sha256::digest(&content).into(),
+            });
+            board.answer(Message::Done);
+            board.expect_answer(Answer::Done);
+        }
+    }
+}
+
+fn frame_limit_of(limit: FrameLimit) -> usize {
+    match limit {
+        FrameLimit::Short => 256,
+        FrameLimit::Long => MAXIMUM_LINE,
+    }
+}
+
+impl Board {
+    /// Accept the request for the size before a `Read`.
+    #[track_caller]
+    fn measure(&mut self, path: &str, size: u64) {
+        self.expect(Message::Statistics { path });
+        self.answer(Message::FileStatistics {
+            kind: EntryKind::File,
+            size,
+        });
+    }
+}
+
+#[test]
+fn a_damaged_file_is_read_again() {
+    let mut board = Board::open(SessionState::Unprivileged);
+    board.session.read("/file").unwrap();
+    board.measure("/file", 6);
+    board.expect(Message::Read { path: "/file" });
+    let old = board.number;
+    board.answer(Message::Data { data: b"abc" });
+    board.expect_event(Event::Progress(3));
+    board.damaged_answer(Message::Data { data: b"def" });
+    // The session waits for the end of the answer.
+    assert_eq!(board.output(), b"");
+    board.answer(data_end(b"abcdef"));
+    board.expect(Message::Read { path: "/file" });
+    assert_ne!(board.number, old);
+    // A wrong digest.
+    board.answer(Message::Data { data: b"abXdef" });
+    board.expect_event(Event::Progress(6));
+    board.answer(data_end(b"abcdef"));
+    board.expect(Message::Read { path: "/file" });
+    // A late frame of an earlier answer does not count.
+    board.receive(&line(old, &Message::Data { data: b"late" }));
+    board.answer(Message::Data { data: b"abcdef" });
+    board.expect_event(Event::Progress(6));
+    board.answer(data_end(b"abcdef"));
+    board.expect_answer(Answer::Content(b"abcdef".to_vec()));
+
+    board.session.list("/").unwrap();
+    for _ in 0..3 {
+        board.expect(Message::List { path: "/" });
+        board.damaged_answer(Message::Done);
+        // The last frame is lost.
+        board.wait(3);
+    }
+    board.expect_event(Event::Failed(Error::Damaged));
+    // The session stays open.
+    board.expect(operation::HELLO);
+}
+
+#[test]
+fn the_caller_limits_the_size_of_a_file() {
+    let options = Options {
+        maximum_size: 5,
+        ..Options::default()
+    };
+    let mut board = Board::open_with(SessionState::Privileged, options);
+    board.session.read("/file").unwrap();
+    board.measure("/file", 6);
+    board.expect_event(Event::Failed(Error::TooLarge));
+    // A device file has no size.
+    board.session.read("/device").unwrap();
+    board.measure("/device", 0);
+    board.expect(Message::Read { path: "/device" });
+    board.answer(Message::Data { data: b"123456" });
+    board.expect_close(Some(Error::TooLarge), true);
+}
+
+#[test]
+fn a_list_and_the_statistics_have_their_values() {
+    let mut board = Board::open(SessionState::Unprivileged);
+    board.session.list("/").unwrap();
+    board.expect(Message::List { path: "/" });
+    board.answer(Message::Entry {
+        kind: EntryKind::Directory,
+        size: 0,
+        name: "system",
+    });
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Entries(vec![Entry {
+        name: "system".into(),
+        statistics: FileStatistics {
+            kind: EntryKind::Directory,
+            size: 0,
+        },
+    }]));
+    board.session.statistics("/missing").unwrap();
+    board.expect(Message::Statistics { path: "/missing" });
+    board.answer(failure(FailureCode::NotFound));
+    board.expect_event(Event::Failed(refused(FailureCode::NotFound)));
+    // The session accepts the next request.
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Done);
+}
+
+#[test]
+fn a_screenshot_must_have_all_its_pixels() {
+    let format = Screenshot {
+        width: 2,
+        height: 1,
+        format: PixelFormat::Rgb565,
+    };
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.screenshot().unwrap();
+    for pixels in [&[1, 2][..], &[1, 2, 3, 4]] {
+        board.expect(Message::DebugRequest(Request::Screenshot));
+        board.answer(Message::DebugResponse(Response::Screenshot(format)));
+        board.answer(Message::DebugResponse(Response::Data(pixels)));
+        board.expect_event(Event::Progress(pixels.len() as u64));
+        board.answer(Message::Done);
+    }
+    board.expect_answer(Answer::Screenshot(format, vec![1, 2, 3, 4]));
+}
+
+#[test]
+fn a_program_gives_its_output_and_its_exit_status() {
+    let mut board = Board::open(SessionState::Privileged);
+    let run = Message::Run {
+        path: "package",
+        arguments: "list\0two words",
+    };
+    let silence = Duration::from_secs(20);
+    for has_done in [true, false] {
+        board
+            .session
+            .run("package", &["list", "two words"], Some(silence))
+            .unwrap();
+        board.expect(run);
+        if has_done {
+            board.answer(Message::Done);
+        }
+        board.receive(b"First\r\nLast");
+        // The program owns the console: no `Hello` and no repeat.
+        board.wait(15);
+        assert_eq!(board.output(), b"");
+        board.answer(Message::Exited { status: 7 });
+        board.expect_event(Event::Text(b"First\n".to_vec()));
+        board.expect_event(Event::Text(b"Last".to_vec()));
+        board.expect_answer(Answer::Exited(7));
+    }
+    board.session.run("package", &[], Some(silence)).unwrap();
+    board.expect(Message::Run {
+        path: "package",
+        arguments: "",
+    });
+    board.answer(Message::Done);
+    board.wait(19);
+    board.receive(b"Working\n");
+    board.wait(19);
+    board.expect_event(Event::Text(b"Working\n".to_vec()));
+    board.expect_silence();
+    board.wait(1);
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
+#[test]
+fn a_program_can_be_silent_without_a_limit() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.run("server", &[], None).unwrap();
+    board.expect(Message::Run {
+        path: "server",
+        arguments: "",
+    });
+    assert!(board.session.next_deadline().is_some());
+    board.answer(Message::Done);
+    assert_eq!(board.session.next_deadline(), None);
+    board.wait(100_000);
+    board.expect_silence();
+    board.session.interrupt();
+    board.expect_close(None, true);
+}
+
+#[test]
+fn a_lost_request_is_sent_again_with_its_number() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    let remove = Message::Remove { path: "/file" };
+    board.expect(remove);
+    let number = board.number;
+    for _ in 0..3 {
+        board.wait(2);
+        assert_eq!(board.output(), b"");
+        board.wait(1);
+        board.expect(remove);
+        assert_eq!(board.number, number);
+    }
+    board.wait(1);
+    board.expect_close(Some(Error::NoAnswer), true);
+
+    // Without an answer, a request with a long answer has the same time limit.
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.list("/").unwrap();
+    board.expect(Message::List { path: "/" });
+    let number = board.number;
+    board.wait(3);
+    board.expect(Message::List { path: "/" });
+    assert_eq!(board.number, number + 1);
+    board.wait(7);
+    board.expect_event(Event::Closed(Some(Error::NoAnswer)));
+}
+
+/// The repeat waits while the connection is slow.
+#[test]
+fn a_request_that_is_not_sent_yet_is_not_repeated() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.wait(3);
+    board.expect(Message::Remove { path: "/file" });
+}
+
+#[test]
+fn numbers_start_again_after_255() {
+    let mut board = Board::open(SessionState::Privileged);
+    for expected in (2..=255).chain(1..3) {
+        board.session.remove("/file").unwrap();
+        board.expect(Message::Remove { path: "/file" });
+        assert_eq!(board.number, expected);
+        board.answer(Message::Done);
+        board.expect_answer(Answer::Done);
+    }
+}
+
+#[test]
+fn a_session_without_requests_stays_open() {
+    let mut board = Board::open(SessionState::Privileged);
+    assert_eq!(board.session.next_deadline(), Some(Duration::from_secs(3)));
+    for _ in 0..4 {
+        board.wait(3);
+        board.expect(operation::HELLO);
+        board.answer(welcome(SessionState::Privileged));
+        board.expect_silence();
+    }
+    // A request waits for the answer to `Hello`.
+    board.wait(3);
+    board.expect(operation::HELLO);
+    board.session.remove("/file").unwrap();
+    assert_eq!(board.session.remove("/file"), Err(Error::Busy));
+    assert_eq!(board.output(), b"");
+    board.answer(welcome(SessionState::Privileged));
+    board.expect(Message::Remove { path: "/file" });
+    board.answer(Message::Done);
+    board.expect_answer(Answer::Done);
+
+    // The board restarted.
+    board.wait(3);
+    board.expect(operation::HELLO);
+    board.session.remove("/file").unwrap();
+    board.answer(welcome(SessionState::SignInRequired));
+    board.expect_event(Event::Status(status(SessionState::SignInRequired)));
+    board.expect_event(Event::Failed(Error::NotPermitted));
+    board.wait(3);
+    board.expect(operation::HELLO);
+    board.wait(10);
+    board.expect_close(Some(Error::NoAnswer), true);
+    // The page can try again.
+    board.session.open().unwrap();
+    board.expect(operation::HELLO);
+}
+
+#[test]
+fn the_end_needs_no_answer() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.end().unwrap();
+    board.expect(Message::End);
+    board.wait(3);
+    board.expect_close(None, false);
+}
+
+impl Board {
+    /// A person is logged in, and the shell does not know the frame.
+    fn start_in_shell(&mut self) {
+        self.expect(operation::HELLO);
+        self.receive(b"\r\nCommand not found\r\nroot@xila:/$ \x1b7");
+        assert_eq!(self.output(), b"transfer serve\n");
+        self.expect_event(Event::Text(b"\n".to_vec()));
+        self.expect_event(Event::Text(b"Command not found\n".to_vec()));
+    }
+}
+
+#[test]
+fn a_logged_in_person_gives_the_rights() {
+    let mut board = Board::new(Options::default());
+    board.start_in_shell();
+    board.receive(b"transfer serve\r\nLog on the same line ");
+    board.receive(&line(NO_REQUEST, &welcome(SessionState::Privileged)));
+    board.expect(operation::HELLO);
+    board.answer(welcome(SessionState::Privileged));
+    while let Some(event) = board.session.next_event() {
+        if event == Event::Completed(Answer::Status(status(SessionState::Privileged))) {
+            return;
+        }
+        assert!(matches!(event, Event::Text(_)), "{event:?}");
+    }
+    panic!("the session did not open");
+}
+
+#[test]
+fn a_refused_start_gives_the_last_console_line() {
+    // The shell can break the command into rows.
+    for echo in ["transfer serve\r\n", "transfer\r\n serve\r\n"] {
+        let mut board = Board::new(Options::default());
+        board.start_in_shell();
+        board.receive(echo.as_bytes());
+        board.receive(b"transfer: Management is off.\r\nroot@xila:/$ ");
+        let events: Vec<_> = std::iter::from_fn(|| board.session.next_event()).collect();
+        assert_eq!(
+            events.last(),
+            Some(&Event::Closed(Some(Error::NotAvailable(
+                "transfer: Management is off.".into()
+            ))))
+        );
+        assert_eq!(board.output(), b"");
+    }
+
+    // The responder does not start, and the shell does not show its prompt.
+    let mut board = Board::new(Options::default());
+    board.start_in_shell();
+    board.wait(10);
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
+#[test]
+fn a_silent_board_receives_only_hello() {
+    let mut board = Board::new(Options::default());
+    board.receive(b"User name: ");
+    for _ in 0..3 {
+        board.expect(operation::HELLO);
+        board.wait(3);
+    }
+    board.expect(operation::HELLO);
+    board.wait(1);
+    board.expect_close(Some(Error::NoAnswer), false);
+}
+
+#[test]
+fn another_version_names_the_older_side() {
+    let unsupported = |version| Message::UnsupportedVersion {
+        minimum_version: version,
+        maximum_version: version,
+    };
+    for (version, error) in [
+        (VERSION - 1, Error::DeviceOlder),
+        (VERSION + 1, Error::HostOlder),
+    ] {
+        let mut board = Board::new(Options::default());
+        board.expect(operation::HELLO);
+        board.answer(unsupported(version));
+        board.expect_close(Some(error), false);
+    }
+    // The greeting of version 4 has no number.
+    let mut board = Board::new(Options::default());
+    board.start_in_shell();
+    let mut payload = vec![0x81, 4, 1, 0, 2, 1];
+    payload.extend(console_protocol::crc32(&payload).to_le_bytes());
+    let line = format!("~XC{}\n", STANDARD.encode(payload));
+    board.receive(line.as_bytes());
+    board.expect_event(Event::Text(b"root@xila:/$ \x1b7".to_vec()));
+    board.expect_close(Some(Error::DeviceOlder), true);
+}
+
+#[test]
+fn an_answer_to_another_request_ends_the_session() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    // The terminal sends the request back.
+    board.answer(Message::Remove { path: "/file" });
+    board.expect_silence();
+    board.answer(Message::Exited { status: 0 });
+    board.expect_close(Some(Error::Protocol), true);
+}
+
+#[test]
+fn each_byte_can_arrive_alone() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.read("/file").unwrap();
+    board.measure("/file", 3);
+    board.expect(Message::Read { path: "/file" });
+    let mut answer = line(board.number, &Message::Data { data: b"abc" });
+    answer.extend(line(board.number, &data_end(b"abc")));
+    for byte in answer {
+        board.receive(&[byte]);
+    }
+    board.expect_event(Event::Progress(3));
+    board.expect_answer(Answer::Content(b"abc".to_vec()));
+}

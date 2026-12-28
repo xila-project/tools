@@ -5,7 +5,7 @@ use std::{
 
 use console::EntryKind;
 
-use super::DeviceSession;
+use super::connection::{Connection, Failure};
 
 /// Executable that runs `mkdir`. The console protocol has no request that
 /// creates a directory.
@@ -78,26 +78,26 @@ fn check_path(path: &str) -> io::Result<()> {
 }
 
 /// Create the directory `path` on the device if nothing has this path.
-pub(super) fn create(session: &mut DeviceSession, path: &str) -> io::Result<()> {
-    match session.statistics(path) {
-        Ok(statistics) if statistics.kind == EntryKind::Directory => return Ok(()),
-        Ok(_) => {
-            return Err(invalid(format!(
-                "{path} exists on the device and is not a directory."
-            )));
+pub(super) fn create(connection: &mut Connection, path: &str) -> Result<(), Failure> {
+    if let Some(statistics) = connection.find(path)? {
+        if statistics.kind == EntryKind::Directory {
+            return Ok(());
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        return Err(invalid(format!(
+            "{path} exists on the device and is not a directory."
+        ))
+        .into());
     }
     let command = format!("mkdir {path}");
     // The shell writes the reason of an error on the console.
-    let status = session.run(SHELL, &["-c", &command], &mut io::stderr())?;
+    let status = connection.run(SHELL, &["-c", &command], &mut io::stderr())?;
     if status == 0 {
         Ok(())
     } else {
         Err(io::Error::other(format!(
             "The device cannot create the directory {path}. `{command}` ended with status {status}."
-        )))
+        ))
+        .into())
     }
 }
 

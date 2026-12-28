@@ -13,3 +13,5 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0007 | Expose the host block device driver as a library crate | Accepted | 2026-11-28 |
 | 0008 | Add the files of a directory to a seeded image | Accepted | 2026-12-24 |
 | 0009 | Send the local file mode in `xila device push` | Accepted | 2026-12-24 |
+| 0010 | Create device directories with the shell | Accepted | 2026-12-25 |
+| 0011 | Give the host session no input and no output | Accepted | 2026-12-28 |

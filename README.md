@@ -138,16 +138,36 @@ these commands.
 
 ### Running devices
 
-Run Xila firmware built with `development_transfer`. Log in on the console
-and run `sudo transfer enable` once. The setting persists across restarts.
-Disconnect your terminal without logging out or resetting the board.
-Leave the device at an empty shell prompt. Each `xila device` command sends a
-carriage return (the Enter key) and waits for a prompt that ends with `$ `.
-Then it starts `transfer serve`, and returns the console to the shell when it
-finishes. If no shell prompt shows, the command types nothing more. At a login
-prompt, the carriage return is one empty answer, so at `Password: ` it counts
-as one empty password attempt.
-Run `sudo transfer disable` to turn transfers off.
+Use Xila firmware that has the console management of protocol version 5.
+Disconnect your terminal from the board first. The board must be at its login
+prompt or at an empty shell prompt.
+
+At the login prompt, identify the board and sign in with an account of the board:
+
+```sh
+xila device --port "$PORT" identify
+xila device --port "$PORT" create-first-account alice
+xila device --port "$PORT" --user alice enable
+xila device --port "$PORT" --user alice list /temporary
+```
+
+`identify` needs no account. It shows the board, the firmware and the state of the
+session. The storage values show only after a sign-in. `create-first-account`
+works only when the board has no account. Its account is a member of the group
+`sudo`. `enable` allows management sessions, and needs a member of this group. The
+setting persists across restarts.
+
+With `--user`, the command asks for the password and does not show it.
+`--password-file` reads the password from the first line of a file. The board gives
+the same answer for each refusal, also when there were too many attempts. Wait
+before you try again. A user name and a password that are too long for one frame of
+a serial line give an error before the command sends them.
+
+When a person is logged in on the console of the board, omit `--user`. The command
+then starts `transfer serve` at the shell prompt and uses the rights of this person.
+The shell shows one error before that, because it does not know the first frame. Run `sudo transfer
+enable` once on the board to allow management sessions, and `sudo transfer disable`
+to turn them off.
 
 Set `PORT` to the serial port or the pseudo terminal path. Put port options
 before the subcommand. Use `--baud-rate` to override 115200 bits per second
@@ -193,8 +213,9 @@ also works. It prints console output and reports a nonzero exit status as an
 error. It does not forward keyboard input. Console lines over 696 bytes can
 be lost. Use `--timeout` to change the host's 10-second idle timeout.
 Program output keeps a `run` session active. A program that prints nothing
-for longer than the timeout ends the command with an error. The responder
-stops after 60 seconds without a valid request while it waits for a command.
+for longer than the timeout ends the command with an error. After a sign-in, the
+board ends the session after 10 seconds without a valid request. At a shell prompt,
+it does so after 60 seconds.
 
 Control+C discards a partial download and sends an interrupt to the console.
 During a transfer, the responder discards its staging file and returns to

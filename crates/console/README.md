@@ -1,38 +1,67 @@
 # xila-tools-console
 
-Host session library for version 4 of the Xila console protocol. A session with
-a responder of another version fails at the greeting. The error gives both
-versions and names the older side.
+Host session library for version 5 of the Xila console protocol. A session can
+identify a device, sign in, transfer files and run programs.
 
-Pass an open byte stream to `Session::accept` when the responder is running.
-For an authenticated shell, `Session::start_on_console` starts the responder
-first. It sends a carriage return (the Enter key) and types `transfer serve`
-only after a shell prompt that ends with `$ ` shows. At a login prompt, it
-types nothing more and returns an error. The carriage return is one empty answer
-to that prompt. A text line after the command, such as a log line of the
-device, does not stop the start. If the shell prompt returns or no greeting
-arrives, the last such line is the error. A start that fails after the command
-sends the console interrupt, so that a responder does not keep the console.
-Configure transport timeouts before opening a session. If a Done frame is
-lost, the request waits for the transport timeout.
+`Session` has no input, output, clock or thread. It compiles for
+`wasm32-unknown-unknown`, so a web page and `xila device` use the same code. See
+[decision record 0011](../../documentation/decisions/0011-host-session-without-input-and-output.md).
 
-The library reads file statistics and streams screenshot pixels into a
-writer. Use the screenshot metadata to interpret the pixels. Discard any
-partial result if the transfer fails.
+## Use
 
-Enable the `file_transfer` Cargo feature to upload and download files, list
-directories, remove entries and run executables. `Session::push` takes the
-permission bits of the device file, at most `0o777`, or none. Without them, the
-device selects them. Use `Session::connect` when
-the responder is running and opening the port can discard its greeting.
-Select the serial transport to limit outgoing data chunks to 176 bytes.
-Pseudo terminals can use the responder's full chunk size, up to 512 bytes.
+The caller has the port and the clock. It repeats these steps:
 
-Use `Session::start_on_console_with_transport` to start the responder with
-an idle timeout and explicit transport limits. During program execution,
-console output also counts as activity. Serial framing is the default.
+1. Send the bytes of `Session::output` to the port, then give their number to
+   `Session::written`.
+2. Give the bytes from the port to `Session::receive`, with the present time.
+3. Call `Session::advance` with the present time, at the latest at
+   `Session::next_deadline`.
+4. Take each event with `Session::next_event`.
 
-A replaced file keeps its bits when `Session::push` gets no mode. `xila device
-push` therefore asks `Session::statistics` first. It sends the bits of the local
-file only for a new destination, unless `--mode` gives bits. See
-[decision record 0009](../../documentation/decisions/0009-send-the-local-file-mode-in-device-push.md).
+The time is a duration from a start that the caller selects.
+
+```rust
+use std::time::Duration;
+use xila_tools_console::{Options, Session};
+
+let mut session = Session::new(Options::default());
+session.open()?;
+session.advance(Duration::ZERO);
+// The first bytes are the frame of `Hello`.
+assert!(session.output().starts_with(b"~XC"));
+# Ok::<(), xila_tools_console::Error>(())
+```
+
+`open` is the first request. One request runs at a time: another one gives the
+error `Busy` until the event `Completed` or `Failed` arrives. The event `Text`
+has the console text that is not a frame. It comes from the device, so show it
+as text and never as markup.
+
+## Sign-in
+
+A device at its login prompt answers `open` with the state `SignInRequired`, or
+`AccountRequired` when it has no account. Then use `authenticate` or
+`create_first_account`. The session sends the password only directly after an
+answer of the device, because the terminal of the device does not show the input
+then. A `Password` is overwritten when it is dropped.
+
+The device gives one answer for each refusal of a sign-in, and does not say if the
+account exists. After a refusal, the user must wait before the next attempt.
+
+When a person is logged in on the console of the device, the shell does not know the
+frame and shows its prompt again. The session then types `transfer serve` one time
+after a prompt that ends with `$ `, and has the rights of this person.
+
+## Limits
+
+- `FrameLimit::Short` is the default. A frame then has at most 256 characters,
+  which each serial bridge can transfer. A user name and a password that do not
+  fit give the error `CredentialsTooLong`. `FrameLimit::Long` is for a pseudo
+  terminal.
+- `read` keeps the complete file in memory. `Options::maximum_size` is its limit,
+  16 MiB by default. A larger file gives the error `TooLarge` before its content
+  is sent.
+- A request that is lost is sent again after 3 seconds. `run` is never sent again,
+  because a program could then run two times.
+- The session supports one version of the protocol. The errors `DeviceOlder` and
+  `HostOlder` name the side to update.

@@ -16,6 +16,7 @@ device_transfer = [
   "dep:console",
   "dep:ctrlc",
   "dep:libc",
+  "dep:rpassword",
   "dep:serialport",
   "dep:tempfile",
   "getargs-derive/alloc",
@@ -24,10 +25,9 @@ device_transfer = [
 firmware_update = ["package_builder/firmware-update"]
 
 [dependencies]
-console = { package = "xila-tools-console", path = "../console", optional = true, features = [
-  "file_transfer",
-] }
+console = { package = "xila-tools-console", path = "../console", optional = true }
 ctrlc = { version = "3.5", optional = true }
+rpassword = { version = "7.5", optional = true }
 serialport = { version = "4.10", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
 crash = { package = "xila-tools-crash", path = "../crash" }

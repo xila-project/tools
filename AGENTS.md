@@ -58,8 +58,9 @@ All task names use `<namespace>:<command>`.
 - `crates/host_block_device` (`xila-tools-host-block-device`): the host
   file-backed block device driver. Platforms uses it for its std file drive;
   `xila-tools-image` re-exports its `FileDrive`.
-- `crates/console` (`xila-tools-console`): host sessions and file transfer over
-  the Xila console protocol. `xila device` uses it.
+- `crates/console` (`xila-tools-console`): host sessions of the Xila console
+  protocol. It has no input, output, clock or thread, and must compile for
+  `wasm32-unknown-unknown`. `xila device` uses it.
 - `crates/crash` (`xila-tools-crash`): verifies and symbolizes XCR1 crash
   reports with a matching ELF file. `xila crash` uses it.
 - `crates/command_line` (`xila-tools`): the `xila` executable. It parses
