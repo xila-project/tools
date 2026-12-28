@@ -150,10 +150,7 @@ impl Session {
 
     /// Remove `count` sent bytes from the start of [`Self::output`].
     pub fn written(&mut self, count: usize) {
-        let count = count.min(self.output.len());
-        let rest = self.output.len() - count;
-        self.output.copy_within(count.., 0);
-        erase(&mut self.output[rest..]);
+        let rest = remove_start(&mut self.output, count);
         self.output.truncate(rest);
     }
 
@@ -258,7 +255,7 @@ impl Session {
     /// path. Its output arrives as [`Event::Text`].
     ///
     /// The session closes with [`Error::NoAnswer`] when the program has no
-    /// output for the time `silence`.
+    /// output for the time `silence`, or when the board does not confirm its start.
     pub fn run(
         &mut self,
         path: &str,
@@ -301,7 +298,9 @@ impl Session {
             if self.is_closed() {
                 break;
             }
-            match decoder.push(byte) {
+            let event = decoder.push(byte);
+            let ends_frame = matches!(event, Some(Received::Line { frame: Some(_), .. }));
+            match event {
                 Some(Received::Line {
                     frame: Some(Ok(frame)),
                     ..
@@ -318,6 +317,12 @@ impl Session {
                     self.receive_text(text, byte == b'\n');
                 }
                 Some(Received::Interrupt) | None => {}
+            }
+            if ends_frame {
+                // The terminal can send a frame with a password back.
+                #[cfg(test)]
+                crate::tests::ERASED_FRAMES.with(|count| count.set(count.get() + 1));
+                decoder.erase();
             }
             if matches!(self.operation, Some(Operation::Open))
                 && decoder.partial_line().ends_with(SHELL_PROMPT_END)
@@ -535,6 +540,11 @@ impl Session {
         if message.is_request() {
             return;
         }
+        // A late answer must not postpone the time limit of the present request.
+        let is_greeting = number == NO_REQUEST && matches!(self.operation, Some(Operation::Open));
+        if number != self.number && !is_greeting {
+            return;
+        }
         self.heard = Some(self.now);
         let status = match message {
             Message::Welcome { version, .. } if version != VERSION => {
@@ -544,12 +554,7 @@ impl Session {
                 maximum_version, ..
             } => return self.close(Some(other_version(maximum_version)), true),
             // A responder starts. Its state comes with the answer to `Hello`.
-            Message::Welcome { .. } if number == NO_REQUEST => {
-                if matches!(self.operation, Some(Operation::Open)) {
-                    self.send_new();
-                }
-                return;
-            }
+            Message::Welcome { .. } if is_greeting => return self.send_new(),
             Message::Welcome {
                 state,
                 services,
@@ -559,11 +564,9 @@ impl Session {
                 self.maximum_data = usize::from(maximum_data);
                 Some(Status { state, services })
             }
+            _ if is_greeting => return,
             _ => None,
         };
-        if number != self.number {
-            return;
-        }
         let Some(operation) = &mut self.operation else {
             return;
         };
@@ -610,9 +613,8 @@ impl Session {
     }
 
     fn receive_text(&mut self, text: &[u8], ends_line: bool) {
-        if let Some(Operation::Run { started, .. }) = &mut self.operation {
-            // The `Done` before the output can be lost.
-            *started = true;
+        // Before `Done`, the text can be a log line: the request is possibly lost.
+        if matches!(self.operation, Some(Operation::Run { started: true, .. })) {
             self.heard = Some(self.now);
         }
         if let Some(echo) = &mut self.start.echo
@@ -691,6 +693,16 @@ impl Session {
         self.start = Start::default();
         self.events.push_back(Event::Closed(error));
     }
+}
+
+/// Remove `count` bytes from the start, and overwrite the bytes that become free
+/// at the end. Return the number of the other bytes.
+pub(crate) fn remove_start(bytes: &mut [u8], count: usize) -> usize {
+    let count = count.min(bytes.len());
+    let rest = bytes.len() - count;
+    bytes.copy_within(count.., 0);
+    erase(&mut bytes[rest..]);
+    rest
 }
 
 fn other_version(version: u8) -> Error {

@@ -181,7 +181,7 @@ impl Upload {
 
 enum PreparedCommand<'a> {
     Identify,
-    CreateFirstAccount(&'a str),
+    CreateFirstAccount(&'a str, Password),
     Enable,
     Push(&'a str, Upload),
     PushDirectory(DirectoryContent),
@@ -193,10 +193,12 @@ enum PreparedCommand<'a> {
 }
 
 impl<'a> PreparedCommand<'a> {
-    fn prepare(command: DeviceCommand<'a>) -> io::Result<Self> {
+    fn prepare(command: DeviceCommand<'a>, password_file: Option<&str>) -> Result<Self> {
         Ok(match command {
             DeviceCommand::Identify => Self::Identify,
-            DeviceCommand::CreateFirstAccount { name } => Self::CreateFirstAccount(name),
+            DeviceCommand::CreateFirstAccount { name } => {
+                Self::CreateFirstAccount(name, read_password(name, password_file, true)?)
+            }
             DeviceCommand::Enable => Self::Enable,
             DeviceCommand::Push {
                 mode,
@@ -219,7 +221,8 @@ impl<'a> PreparedCommand<'a> {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         "The local destination already exists.",
-                    ));
+                    )
+                    .into());
                 }
                 let parent = Path::new(destination)
                     .parent()
@@ -242,10 +245,10 @@ impl<'a> PreparedCommand<'a> {
     /// the rights of each request.
     fn check(&self, state: SessionState) -> Result<()> {
         Err(match (self, state) {
-            (Self::CreateFirstAccount(_), SessionState::AccountRequired)
+            (Self::CreateFirstAccount(..), SessionState::AccountRequired)
             | (Self::Identify, _)
             | (Self::Enable, SessionState::Disabled) => return Ok(()),
-            (Self::CreateFirstAccount(_), _) => {
+            (Self::CreateFirstAccount(..), _) => {
                 "The device already has an account. Sign in with `--user NAME`."
             }
             (_, SessionState::AccountRequired) => {
@@ -265,7 +268,6 @@ impl<'a> PreparedCommand<'a> {
     fn execute(
         self,
         connection: &mut Connection,
-        password: Option<Password>,
         cancellation: Cancellation,
     ) -> Result<i32, Failure> {
         let mut output = io::stdout().lock();
@@ -276,11 +278,9 @@ impl<'a> PreparedCommand<'a> {
                     write_identity(&mut output, identity, connection.session.status())?;
                 }
             }
-            Self::CreateFirstAccount(name) => {
-                if let Some(password) = password {
-                    connection.session.create_first_account(name, password)?;
-                    connection.answer()?;
-                }
+            Self::CreateFirstAccount(name, password) => {
+                connection.session.create_first_account(name, password)?;
+                connection.answer()?;
                 eprintln!("Created the account {name}.");
             }
             Self::Enable => {
@@ -412,35 +412,50 @@ fn permission_bits(_: &Metadata) -> Option<u16> {
 
 /// Read the password of `user` from `file`, or from the terminal without an echo.
 fn read_password(user: &str, file: Option<&str>, is_new: bool) -> Result<Password> {
-    if let Some(path) = file {
-        let mut content = std::fs::read_to_string(path)
-            .map_err(|error| format!("Cannot read the password file {path}: {error}"))?;
-        if let Some(end) = content.find(['\r', '\n']) {
-            content.truncate(end);
+    let password = if let Some(path) = file {
+        read_password_file(path)
+            .map_err(|error| format!("Cannot read the password file {path}: {error}"))?
+    } else {
+        let ask = |text: String| match rpassword::prompt_password(text) {
+            Ok(password) => Ok(Password::from(password)),
+            Err(error) => Err(format!(
+                "Cannot read the password from the terminal: {error}. Without a terminal, use `--password-file`."
+            )),
+        };
+        let password = ask(format!("Password of {user} on the device: "))?;
+        if is_new && ask(format!("Password of {user} again: "))? != password {
+            return Err("The two passwords are different.".into());
         }
-        return Ok(content.into());
-    }
-    let ask = |text: String| {
-        rpassword::prompt_password(text)
-            .map_err(|error| format!("Cannot read the password from the terminal: {error}"))
+        password
     };
-    let password = ask(format!("Password of {user} on the device: "))?;
-    if is_new && ask(format!("Password of {user} again: "))? != password {
-        return Err("The two passwords are different.".into());
+    if password.is_empty() {
+        return Err("The password is empty.".into());
     }
-    Ok(password.into())
+    Ok(password)
+}
+
+fn read_password_file(path: &str) -> io::Result<Password> {
+    let mut file = File::open(path)?;
+    #[cfg(unix)]
+    if permission_bits(&file.metadata()?).is_some_and(|bits| bits & 0o044 != 0) {
+        eprintln!("Warning: other users of this computer can read the password file {path}.");
+    }
+    let mut content = String::new();
+    let result = file.read_to_string(&mut content);
+    // Overwrites the content after an error too.
+    let mut password = Password::from(content);
+    result?;
+    password.keep_first_line();
+    Ok(password)
 }
 
 /// Sign in when the user asks for it, and check that the command can run.
 fn prepare_session(
     connection: &mut Connection,
     command: &PreparedCommand<'_>,
-    user: Option<&str>,
-    password: &mut Option<Password>,
+    credentials: Option<(&str, Password)>,
 ) -> Result<()> {
-    if let Some(user) = user
-        && let Some(password) = password.take()
-    {
+    if let Some((user, password)) = credentials {
         match connection.state() {
             Some(SessionState::SignInRequired) => {
                 connection.session.authenticate(user, password)?;
@@ -464,24 +479,17 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     if arguments.timeout == 0 || arguments.baud_rate == 0 {
         return Err("The baud rate and timeout must be greater than zero.".into());
     }
-    let new_user = match arguments.command {
-        DeviceCommand::CreateFirstAccount { name } => Some(name),
-        _ => None,
-    };
-    if new_user.is_some() && arguments.user.is_some() {
+    let creates_account = matches!(arguments.command, DeviceCommand::CreateFirstAccount { .. });
+    if creates_account && arguments.user.is_some() {
         return Err("`create-first-account` signs in with the new account. Omit `--user`.".into());
     }
+    if !creates_account && arguments.user.is_none() && arguments.password_file.is_some() {
+        return Err("`--password-file` needs `--user`.".into());
+    }
     let cancellation = Cancellation::listen()?;
-    let command = PreparedCommand::prepare(arguments.command)?;
-    let mut password = match new_user.or(arguments.user) {
-        Some(user) => Some(read_password(
-            user,
-            arguments.password_file,
-            new_user.is_some(),
-        )?),
-        None if arguments.password_file.is_some() => {
-            return Err("`--password-file` needs `--user`.".into());
-        }
+    let command = PreparedCommand::prepare(arguments.command, arguments.password_file)?;
+    let credentials = match arguments.user {
+        Some(user) => Some((user, read_password(user, arguments.password_file, false)?)),
         None => None,
     };
     let port = Port::open(arguments.port, arguments.baud_rate, cancellation)
@@ -494,8 +502,8 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     let timeout = Duration::from_secs(u64::from(arguments.timeout));
     let mut connection = Connection::new(port, frame_limit, timeout);
     let result = open(&mut connection, arguments.port).and_then(|()| {
-        prepare_session(&mut connection, &command, arguments.user, &mut password)?;
-        let status = command.execute(&mut connection, password, cancellation)?;
+        prepare_session(&mut connection, &command, credentials)?;
+        let status = command.execute(&mut connection, cancellation)?;
         cancellation.check()?;
         connection.end()?;
         Ok(status)
@@ -515,7 +523,7 @@ fn open(connection: &mut Connection, port: &str) -> Result<()> {
     match connection.answer() {
         Ok(_) => Ok(()),
         Err(Failure::Session(console::Error::NoAnswer)) => Err(format!(
-            "No answer on {port}. Check the port, and that the firmware has the feature `console_management`. A device with another program on its console does not answer."
+            "No answer on {port}. Check the port. The firmware must have console management with protocol version 5. A device with another program on its console does not answer."
         )
         .into()),
         Err(error) => Err(format!("Cannot start a session on {port}: {error}").into()),

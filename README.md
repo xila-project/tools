@@ -158,10 +158,12 @@ works only when the board has no account. Its account is a member of the group
 setting persists across restarts.
 
 With `--user`, the command asks for the password and does not show it.
-`--password-file` reads the password from the first line of a file. The board gives
-the same answer for each refusal, also when there were too many attempts. Wait
-before you try again. A user name and a password that are too long for one frame of
-a serial line give an error before the command sends them.
+`--password-file` reads the password from the first line of a file. Without a
+terminal, this option is necessary. The command shows a warning when other users of
+the computer can read the file. The board gives the same answer for each refusal,
+also when there were too many attempts. Wait before you try again. A user name and a
+password that are too long for one frame of a serial line give an error before the
+command sends them.
 
 When a person is logged in on the console of the board, omit `--user`. The command
 then starts `transfer serve` at the shell prompt and uses the rights of this person.
@@ -210,7 +212,7 @@ files of the complete uploads stay on the device.
 
 Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. It prints console output and reports a nonzero exit status as an
-error. It does not forward keyboard input. Console lines over 696 bytes can
+error. It does not forward keyboard input. Console lines over 700 bytes can
 be lost. Use `--timeout` to change the host's 10-second idle timeout.
 Program output keeps a `run` session active. A program that prints nothing
 for longer than the timeout ends the command with an error. After a sign-in, the

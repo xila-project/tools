@@ -608,7 +608,7 @@ fn the_command_line_reports_session_errors() {
         failed(device(&port, &pull), "No such file or directory");
         failed(
             device(&port, &stat),
-            "The device is older. Update the firmware of the device",
+            "The device uses an older version of the console protocol. Update its firmware.",
         );
         failed(device(&port, &["remove", REMOTE]), "Permission denied");
         let push = ["push", existing.to_str().unwrap(), REMOTE];
@@ -712,7 +712,8 @@ fn password_file(directory: &std::path::Path) -> (String, String) {
     let password = format!("test-{:?}", std::time::Instant::now());
     let path = directory.join("password");
     // A person writes this file with a text editor.
-    fs::write(&path, format!("{password}\r\n")).unwrap();
+    fs::write(&path, format!("{password}\r\nOther text\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     (password, path.to_str().unwrap().into())
 }
 
@@ -795,7 +796,9 @@ fn a_host_signs_in_and_allows_management_sessions() {
         });
         successful(command(&["create-first-account", "alice"]));
         successful(command(&["--user", "alice", "enable"]));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         let output = command(&["--user", "alice", "list", "/"]);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("can read the password file"));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(password.as_str()));
         failed(output, "Sign-in failed.");
         worker.join().unwrap();
@@ -849,6 +852,9 @@ fn each_state_of_the_device_has_its_advice() {
     // These need no device.
     let missing = scratch.path().join("missing");
     let missing = missing.to_str().unwrap();
+    let empty = scratch.path().join("empty");
+    fs::write(&empty, "\nOther text").unwrap();
+    let empty = empty.to_str().unwrap();
     for (arguments, diagnostic) in [
         (
             &["--password-file", &file, "list", "/"][..],
@@ -861,6 +867,14 @@ fn each_state_of_the_device_has_its_advice() {
         (
             &["--user", "a", "--password-file", missing, "enable"],
             "Cannot read the password file",
+        ),
+        (
+            &["--user", "a", "--password-file", empty, "enable"],
+            "The password is empty",
+        ),
+        (
+            &["--password-file", empty, "create-first-account", "a"],
+            "The password is empty",
         ),
     ] {
         failed(device(missing, arguments), diagnostic);

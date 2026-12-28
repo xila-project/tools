@@ -29,7 +29,10 @@ web page needs is also a command or an option of `xila device`.
 
 The session follows the rules of Core decision record 0469 for a host. It sends
 `Hello` first and gives a number to each request. It sends a lost request again,
-but never `Run`. It sends a password only directly after an answer to `Hello`.
+but never `Run`. It sends a password only directly after an answer to `Hello`. If the
+answer to the password is lost, it sends the same frame again after 3 seconds without
+a new `Hello`. If the device restarted in this time, the frame arrives at the login
+prompt. The shell discards it, but the terminal can send it back to the host.
 
 One request runs at a time. A file is complete in memory, with a limit that the
 caller sets.
@@ -50,6 +53,10 @@ The session supports one protocol version, as in decision record 0009.
 - A program that prints nothing for longer than `--timeout` ends the command with
   an error, as before.
 - An upload keeps the complete file in the memory of the host.
+- A program that `Run` starts writes to the console of the session. It can imitate the
+  device: the session cannot know who wrote a frame. After `Run`, a host must not ask
+  for a password again before the device restarted. `xila device` runs one command and
+  asks for the password before it.
 
 ## Impact on the design priorities
 

@@ -65,10 +65,10 @@ impl fmt::Display for Error {
             Self::TooLarge => "The file is larger than the limit of this session.",
             Self::Unsupported => "The firmware of the device does not have this service.",
             Self::DeviceOlder => {
-                "The device is older. Update the firmware of the device: it uses an older version of the console protocol."
+                "The device uses an older version of the console protocol. Update its firmware."
             }
             Self::HostOlder => {
-                "This tool is older. Update this tool: the device uses a newer version of the console protocol."
+                "The device uses a newer version of the console protocol. Update this tool."
             }
             Self::NotAvailable(text) => text,
             Self::Protocol => "The device sent an answer that does not belong to the request.",

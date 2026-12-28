@@ -63,5 +63,12 @@ after a prompt that ends with `$ `, and has the rights of this person.
   is sent.
 - A request that is lost is sent again after 3 seconds. `run` is never sent again,
   because a program could then run two times.
+- If the answer to `run` is lost, the session closes with `NoAnswer`, although the
+  program can run. It sends Control+C first.
+- A program that `run` starts writes to the same console as the device. It can write
+  frames with each number and thus imitate the device: end the request with a false
+  exit status, then answer `Hello` with `SignInRequired`. The next `authenticate`
+  would give it the password. After `run`, do not ask for a password again before
+  the device restarted. Another program with access to the console can do the same.
 - The session supports one version of the protocol. The errors `DeviceOlder` and
   `HostOlder` name the side to update.

@@ -10,7 +10,24 @@ use sha2::{Digest, Sha256};
 use crate::{Answer, Entry, Error, FileStatistics, Identity, Screenshot, Status};
 
 /// A password. Its memory is overwritten at the end of its use.
+#[derive(PartialEq, Eq)]
 pub struct Password(String);
+
+impl Password {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Keep the text before the first line break, and overwrite the rest.
+    pub fn keep_first_line(&mut self) {
+        let end = self.0.find(['\r', '\n']).unwrap_or(self.0.len());
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        erase(&mut bytes[end..]);
+        bytes.truncate(end);
+        // The line break is one byte, so the text stays valid.
+        self.0 = String::from_utf8(bytes).unwrap_or_default();
+    }
+}
 
 impl From<String> for Password {
     fn from(password: String) -> Self {

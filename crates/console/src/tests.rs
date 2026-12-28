@@ -6,7 +6,7 @@ use console_protocol::{
     encode_frame, property,
 };
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 
 use super::*;
 
@@ -14,6 +14,11 @@ const SERVICES: Services = Services {
     file_transfer: true,
     debugging: true,
 };
+
+thread_local! {
+    /// Frames that the session removed from its decoder.
+    pub(crate) static ERASED_FRAMES: Cell<usize> = const { Cell::new(0) };
+}
 
 /// A session and the board at the other end of its connection.
 struct Board {
@@ -323,6 +328,60 @@ fn a_password_does_not_stay_in_the_session() {
 }
 
 #[test]
+fn sent_bytes_are_overwritten() {
+    for (count, rest) in [(0, 4), (3, 1), (4, 0), (5, 0)] {
+        let mut bytes = [1, 2, 3, 4];
+        assert_eq!(session::remove_start(&mut bytes, count), rest);
+        assert_eq!(bytes[..rest], [1, 2, 3, 4][4 - rest..]);
+        assert!(bytes[rest..].iter().all(|&byte| byte == 0));
+    }
+}
+
+/// The terminal of a login prompt sends the frame back.
+#[test]
+fn a_returned_password_does_not_stay_in_the_decoder() {
+    let mut board = Board::open(SessionState::SignInRequired);
+    let password = password(20);
+    let frame = line(
+        9,
+        &Message::Authenticate {
+            user_name: "alice",
+            password: console_protocol::Password(&password),
+        },
+    );
+    let mut damaged = frame.clone();
+    damaged[10] ^= 1;
+    for frame in [frame, damaged] {
+        let erased = ERASED_FRAMES.get();
+        board.receive(&frame);
+        board.expect_silence();
+        assert_eq!(ERASED_FRAMES.get(), erased + 1);
+    }
+}
+
+#[test]
+fn a_password_has_the_first_line_only() {
+    for (content, expected) in [("a b\r\nc", "a b"), ("a\nb", "a"), ("\na", ""), ("a", "a")] {
+        let mut password = Password::from(String::from(content));
+        password.keep_first_line();
+        assert!(password == Password::from(String::from(expected)));
+        assert_eq!(password.is_empty(), expected.is_empty());
+    }
+}
+
+/// The prompt can be the text of a program or of a log line.
+#[test]
+fn a_shell_prompt_starts_the_responder_only_during_the_opening() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.receive(b"root@xila:/$ ");
+    assert_eq!(board.output(), b"");
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    board.receive(b"\r\nroot@xila:/$ ");
+    assert_eq!(board.output(), b"");
+}
+
+#[test]
 fn the_state_and_the_services_limit_the_requests() {
     let mut board = Board::open(SessionState::SignInRequired);
     let session = &mut board.session;
@@ -401,6 +460,30 @@ fn a_file_is_written_in_frames_that_fit_the_connection() {
             board.answer(Message::Done);
             board.expect_answer(Answer::Done);
         }
+    }
+}
+
+#[test]
+fn a_file_is_written_in_frames_that_the_board_accepts() {
+    let mut board = Board::new(Options::default());
+    board.expect(operation::HELLO);
+    board.answer(Message::Welcome {
+        version: VERSION,
+        state: SessionState::Privileged,
+        maximum_data: 100,
+        services: SERVICES,
+    });
+    board.expect_status(SessionState::Privileged);
+    let content = vec![7; 150];
+    board.session.write("/file", content.clone(), None).unwrap();
+    board.expect(Message::WriteBegin {
+        path: "/file",
+        size: 150,
+        mode: None,
+    });
+    for data in content.chunks(100) {
+        board.answer(Message::Done);
+        board.expect(Message::WriteData { data });
     }
 }
 
@@ -536,7 +619,8 @@ fn a_program_gives_its_output_and_its_exit_status() {
         arguments: "list\0two words",
     };
     let silence = Duration::from_secs(20);
-    for has_done in [true, false] {
+    // When `Done` is lost, the program can still end in time.
+    for (has_done, seconds) in [(true, 15), (false, 9)] {
         board
             .session
             .run("package", &["list", "two words"], Some(silence))
@@ -547,7 +631,7 @@ fn a_program_gives_its_output_and_its_exit_status() {
         }
         board.receive(b"First\r\nLast");
         // The program owns the console: no `Hello` and no repeat.
-        board.wait(15);
+        board.wait(seconds);
         assert_eq!(board.output(), b"");
         board.answer(Message::Exited { status: 7 });
         board.expect_event(Event::Text(b"First\n".to_vec()));
@@ -566,6 +650,25 @@ fn a_program_gives_its_output_and_its_exit_status() {
     board.expect_event(Event::Text(b"Working\n".to_vec()));
     board.expect_silence();
     board.wait(1);
+    board.expect_close(Some(Error::NoAnswer), true);
+}
+
+/// A log line does not show that the board received the request.
+#[test]
+fn a_lost_run_ends_the_session() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.run("server", &[], None).unwrap();
+    board.expect(Message::Run {
+        path: "server",
+        arguments: "",
+    });
+    for _ in 0..2 {
+        board.wait(4);
+        board.receive(b"Log\n");
+        board.expect_event(Event::Text(b"Log\n".to_vec()));
+        board.expect_silence();
+    }
+    board.wait(2);
     board.expect_close(Some(Error::NoAnswer), true);
 }
 
@@ -620,8 +723,37 @@ fn a_lost_request_is_sent_again_with_its_number() {
 fn a_request_that_is_not_sent_yet_is_not_repeated() {
     let mut board = Board::open(SessionState::Privileged);
     board.session.remove("/file").unwrap();
-    board.wait(3);
+    // The caller gives the time, but does not take the output.
+    board.wait(0);
+    for _ in 0..3 {
+        board.wait(3);
+    }
     board.expect(Message::Remove { path: "/file" });
+}
+
+#[test]
+fn a_frame_with_another_number_is_not_an_answer() {
+    let mut board = Board::open(SessionState::Privileged);
+    board.session.remove("/file").unwrap();
+    board.expect(Message::Remove { path: "/file" });
+    let older = Message::Welcome {
+        version: VERSION - 1,
+        state: SessionState::SignInRequired,
+        maximum_data: MAXIMUM_DATA as u16,
+        services: Services::default(),
+    };
+    // They change nothing, and do not postpone the time limit.
+    for _ in 0..9 {
+        board.wait(1);
+        for number in [NO_REQUEST, board.number - 1, board.number + 1] {
+            for message in [Message::Done, older, welcome(SessionState::SignInRequired)] {
+                board.receive(&line(number, &message));
+            }
+        }
+        board.expect_silence();
+    }
+    board.wait(1);
+    board.expect_event(Event::Closed(Some(Error::NoAnswer)));
 }
 
 #[test]
