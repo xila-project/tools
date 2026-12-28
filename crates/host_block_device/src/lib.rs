@@ -349,6 +349,7 @@ mod tests {
     }
 
     use super::*;
+    use file_system::DirectSynchronousOperations;
 
     fn temporary_file(size: u64) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};

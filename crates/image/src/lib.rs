@@ -33,7 +33,7 @@ pub use profile::{Profile, ProfileFile, ProfileSources, Staging, package_identif
 pub extern crate memory as memory_crate;
 
 use file_system::{
-    DirectBaseOperations, DirectBlockDevice,
+    DirectBlockDevice, DirectSynchronousOperations,
     mbr::{Mbr, PartitionKind, XILA_DISK_SIGNATURE, create_partition_device},
 };
 use std::{
@@ -376,6 +376,7 @@ crate::instantiate_global_allocator!();
 #[cfg(test)]
 mod tests {
     use super::*;
+    use file_system::DirectBaseOperations;
     use std::{
         fs::{self, File},
         io::Write,
@@ -602,7 +603,10 @@ mod tests {
         path: &str,
         content: &[u8],
     ) -> io_error::Result<()> {
-        use file_system::{AccessFlags, Attributes, BaseOperations, Context, FileSystemOperations};
+        use file_system::{
+            AccessFlags, Attributes, BaseOperations, Context, FileSystemOperations,
+            SynchronousOperations,
+        };
 
         file_system.create_file(path.as_ref(), &Attributes::new())?;
         let mut context = Context::new_empty();
@@ -620,7 +624,9 @@ mod tests {
     }
 
     fn read_file(file_system: &little_fs::FileSystem, path: &str) -> Vec<u8> {
-        use file_system::{AccessFlags, BaseOperations, Context, FileSystemOperations};
+        use file_system::{
+            AccessFlags, BaseOperations, Context, FileSystemOperations, SynchronousOperations,
+        };
 
         let mut context = Context::new_empty();
         file_system
