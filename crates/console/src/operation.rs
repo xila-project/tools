@@ -98,6 +98,8 @@ pub(crate) enum Operation {
     List {
         path: String,
         entries: Vec<Entry>,
+        /// Memory of the entries, in bytes.
+        size: u64,
     },
     /// `Statistics`, then `Read`. A path to a very large file thus fails at once.
     Read {
@@ -250,7 +252,10 @@ impl Operation {
     pub(crate) fn restart(&mut self) -> bool {
         match self {
             Self::Describe(identity) => *identity = Identity::default(),
-            Self::List { entries, .. } => entries.clear(),
+            Self::List { entries, size, .. } => {
+                entries.clear();
+                *size = 0;
+            }
             Self::Read {
                 content,
                 measured: true,
@@ -309,7 +314,18 @@ impl Operation {
             (Self::Statistics { .. }, Message::FileStatistics { kind, size }) => {
                 Step::Complete(Answer::Statistics(FileStatistics { kind, size }))
             }
-            (Self::List { entries, .. }, Message::Entry { kind, size, name }) => {
+            (
+                Self::List {
+                    entries,
+                    size: total,
+                    ..
+                },
+                Message::Entry { kind, size, name },
+            ) => {
+                *total += (size_of::<Entry>() + name.len()) as u64;
+                if *total > maximum_size {
+                    return Step::Abort(Error::TooLarge);
+                }
                 entries.push(Entry {
                     name: name.into(),
                     statistics: FileStatistics { kind, size },

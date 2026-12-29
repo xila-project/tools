@@ -19,8 +19,14 @@ const SHELL_PROMPT_END: &[u8] = b"$ ";
 /// Time without an answer before a repeat, and between two `Hello` of a session
 /// without requests. The board ends a session of a user after 10 seconds.
 const REPEAT_INTERVAL: Duration = Duration::from_secs(3);
+/// A call of [`Session::advance`] that is later than this after its deadline comes from
+/// a caller that did not run, for example because the computer slept.
+const LATE: Duration = Duration::from_secs(1);
 /// Damaged answers to one request before it fails.
 const MAXIMUM_ATTEMPTS: u8 = 3;
+/// Repeats of one `Run`. The board does not read them while the program runs, so each
+/// one stays in the input of the console, at most 256 bytes with `FrameLimit::Short`.
+const MAXIMUM_RUN_REPEATS: u8 = 10;
 
 /// Speed of the serial port of each board, in bits per second. Assert DTR and RTS
 /// while the port is open: a USB console sends only while DTR is asserted, and an
@@ -59,8 +65,8 @@ pub struct Options {
     pub frame_limit: FrameLimit,
     /// Time without an answer before [`Error::NoAnswer`].
     pub answer_timeout: Duration,
-    /// Largest file or screenshot that the session receives, in bytes. The
-    /// session holds the complete content in memory.
+    /// Largest file, list or screenshot that the session receives, in bytes. The
+    /// session holds the complete answer in memory.
     pub maximum_size: u64,
 }
 
@@ -111,14 +117,19 @@ pub struct Session {
     /// A request that waits for the end of [`Operation::KeepOpen`].
     next: Option<Operation>,
     start: Start,
-    /// A frame of the present answer is damaged.
-    damaged: bool,
+    /// The last damaged frame of the present answer. The time limit does not start
+    /// again, because each program can write such a frame.
+    damaged: Option<Duration>,
     attempts: u8,
+    /// Repeats of the present `Run`.
+    run_repeats: u8,
     now: Duration,
     /// The last request. [`None`] until the caller gives the time.
     sent: Option<Duration>,
     /// The last sign of the board, or the start of the request.
     heard: Option<Duration>,
+    /// The time limit is longer, one time only, because the caller was late.
+    is_postponed: bool,
     /// The last answer to the present request or to a `Hello`.
     answered: Option<Duration>,
 }
@@ -145,11 +156,13 @@ impl Session {
             operation: None,
             next: None,
             start: Start::default(),
-            damaged: false,
+            damaged: None,
             attempts: 0,
+            run_repeats: 0,
             now: Duration::ZERO,
             sent: None,
             heard: None,
+            is_postponed: false,
             answered: None,
         }
     }
@@ -238,6 +251,7 @@ impl Session {
         self.request(Operation::List {
             path: path.into(),
             entries: Vec::new(),
+            size: 0,
         })
     }
 
@@ -282,6 +296,12 @@ impl Session {
     /// The session closes with [`Error::NoAnswer`] when no frame arrives for the
     /// time `silence`, or when the board does not confirm the start of the program.
     /// Other console text, for example the log, does not restart this time.
+    ///
+    /// The session also closes with this error, and without Control+C, when another
+    /// responder starts on the console.
+    ///
+    /// The board sends nothing when it restarts during the program. Without
+    /// `silence`, only [`Self::interrupt`] ends the request then.
     pub fn run(
         &mut self,
         path: &str,
@@ -335,11 +355,13 @@ impl Session {
                 Some(Received::Line {
                     frame: Some(Err(_)),
                     ..
-                }) => {
-                    self.damaged = true;
-                    self.heard = Some(now);
+                }) => self.damaged = Some(now),
+                Some(Received::Overflow) => {
+                    // A program can write a long line, and its last frame is short.
+                    if !matches!(self.operation, Some(Operation::Run { started: true, .. })) {
+                        self.damaged = Some(now);
+                    }
                 }
-                Some(Received::Overflow) => self.damaged = true,
                 Some(Received::Line { text, frame: None }) => {
                     self.receive_text(text, byte == b'\n');
                 }
@@ -363,7 +385,13 @@ impl Session {
 
     /// Do what is necessary at the time `now`: repeat a request, end it, or keep
     /// the session open.
+    ///
+    /// Give the bytes that wait at the port to [`Self::receive`] first. After a late
+    /// call, the session waits for them before it closes.
     pub fn advance(&mut self, now: Duration) {
+        let is_late = self
+            .next_deadline()
+            .is_some_and(|deadline| now > deadline.saturating_add(LATE));
         self.set_time(now);
         let Some(heard) = self.heard.filter(|_| !self.is_closed()) else {
             return;
@@ -375,10 +403,14 @@ impl Session {
             }
             return;
         };
-        if self
-            .answer_timeout(operation)
-            .is_some_and(|timeout| now >= heard + timeout)
+        if let Some(timeout) = self.answer_timeout(operation)
+            && now >= heard.saturating_add(timeout)
         {
+            if is_late && !self.is_postponed {
+                self.is_postponed = true;
+                self.heard = Some(now);
+                return;
+            }
             // Without an answer to `End`, the session is over too.
             let ended = matches!(operation, Operation::End);
             self.close((!ended).then_some(Error::NoAnswer), !ended);
@@ -431,14 +463,15 @@ impl Session {
     }
 
     fn repeat_time(&self) -> Option<Duration> {
-        // A repeat could start the program again, or go to the shell.
-        if matches!(
-            self.operation,
-            None | Some(Operation::Run { .. } | Operation::End)
-        ) {
-            return None;
+        match self.operation {
+            // A repeat of `End` could go to the shell.
+            None | Some(Operation::End) => return None,
+            // The board reads no request while the program runs. Only a damaged frame
+            // can be the last one of the answer.
+            Some(Operation::Run { .. }) if self.damaged.is_none() => return None,
+            _ => {}
         }
-        Some(self.sent.max(self.heard)? + REPEAT_INTERVAL)
+        Some(self.sent.max(self.heard).max(self.damaged)? + REPEAT_INTERVAL)
     }
 
     fn request(&mut self, operation: Operation) -> Result<(), Error> {
@@ -508,7 +541,9 @@ impl Session {
         }
         self.operation = Some(operation);
         self.attempts = 0;
+        self.run_repeats = 0;
         self.heard = None;
+        self.is_postponed = false;
         self.send_new();
     }
 
@@ -518,7 +553,7 @@ impl Session {
             u8::MAX => 1,
             number => number + 1,
         };
-        self.damaged = false;
+        self.damaged = None;
         self.sent = None;
         self.send();
     }
@@ -536,14 +571,39 @@ impl Session {
     }
 
     fn repeat(&mut self) {
-        self.sent = Some(self.now);
+        let sent = self.sent.replace(self.now);
         // The caller did not send the last request yet.
         if !self.output.is_empty() {
             return;
         }
+        if self.answered > sent {
+            // The answer started, and its end was lost.
+            self.damaged = Some(self.now);
+        }
         if self.operation.as_mut().is_some_and(Operation::restart) {
             self.repeat_long_answer();
         } else {
+            if matches!(self.operation, Some(Operation::Run { .. })) {
+                if self.run_repeats == MAXIMUM_RUN_REPEATS {
+                    // The time limit of the caller decides.
+                    self.damaged = None;
+                    return;
+                }
+                self.run_repeats += 1;
+                // The board answers a repeat at once. Later damage has another reason,
+                // for example a program that writes to the console.
+                let deadline = sent.map(|sent| sent + REPEAT_INTERVAL);
+                if self.damaged > deadline {
+                    self.attempts = 0;
+                }
+                self.attempts += 1;
+                if self.attempts > MAXIMUM_ATTEMPTS {
+                    return self.close(Some(Error::Damaged), true);
+                }
+                self.damaged = None;
+            }
+            // With the same number, the board sends the last frame of its answer again
+            // and does nothing else.
             self.send();
         }
         self.set_time(self.now);
@@ -551,7 +611,7 @@ impl Session {
 
     fn repeat_long_answer(&mut self) {
         // A request without any answer has the time limit only.
-        self.attempts += u8::from(self.damaged);
+        self.attempts += u8::from(self.damaged.is_some());
         if self.attempts >= MAXIMUM_ATTEMPTS {
             return self.fail(Error::Damaged);
         }
@@ -569,6 +629,14 @@ impl Session {
         if message.is_request() {
             return;
         }
+        if number == NO_REQUEST
+            && matches!(message, Message::Welcome { .. })
+            && matches!(self.operation, Some(Operation::Run { .. }))
+        {
+            // Another responder started. It does not know the number of the request,
+            // so a repeat could start the program again.
+            return self.close(Some(Error::NoAnswer), false);
+        }
         // A late answer must not postpone the time limit of the present request.
         let is_greeting = number == NO_REQUEST && matches!(self.operation, Some(Operation::Open));
         if number != self.number && !is_greeting {
@@ -576,6 +644,12 @@ impl Session {
         }
         self.heard = Some(self.now);
         self.answered = Some(self.now);
+        self.is_postponed = false;
+        if matches!(self.operation, Some(Operation::Run { .. })) {
+            // The damaged frame before this one was not the last one.
+            self.damaged = None;
+            self.attempts = 0;
+        }
         let status = match message {
             Message::Welcome { version, .. } if version != VERSION => {
                 return self.close(Some(other_version(version)), true);
@@ -600,7 +674,7 @@ impl Session {
         let Some(operation) = &mut self.operation else {
             return;
         };
-        if self.damaged && operation.has_long_answer() {
+        if self.damaged.is_some() && operation.has_long_answer() {
             // Wait for the end of the answer.
             if matches!(
                 message,
@@ -637,7 +711,7 @@ impl Session {
             Step::Fail(error) => self.fail(error),
             Step::Abort(error) => self.close(Some(error), true),
             Step::Damaged => {
-                self.damaged = true;
+                self.damaged = Some(self.now);
                 operation.restart();
                 self.repeat_long_answer();
             }
