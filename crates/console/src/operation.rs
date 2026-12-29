@@ -19,6 +19,12 @@ impl Password {
         self.0.is_empty()
     }
 
+    /// The text, for the content of a file. Do not copy it to a `String`: only this type and
+    /// the session overwrite their memory.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     pub(crate) fn is_valid_for_new_account(&self) -> bool {
         console_protocol::Password(&self.0).is_valid_for_new_account()
     }

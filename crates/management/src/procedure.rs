@@ -135,6 +135,29 @@ impl Requests {
         }
     }
 
+    /// Write a file. `content` makes the bytes only when the session takes them.
+    pub(crate) async fn write(
+        &self,
+        path: String,
+        content: impl FnOnce() -> Vec<u8> + 'static,
+        mode: Option<u16>,
+    ) -> Result<(), Error> {
+        match self
+            .request(move |session| session.write(&path, content(), mode))
+            .await
+        {
+            Ok(Answer::Done) => Ok(()),
+            Err(console::Error::Refused {
+                code: FailureCode::Failed,
+                text,
+            }) => Err(Error::NotStored(Report {
+                text,
+                is_complete: true,
+            })),
+            answer => Err(unexpected(answer)),
+        }
+    }
+
     pub(crate) fn set_step(&self, step: Step) {
         self.0.step.set(Some(step));
     }

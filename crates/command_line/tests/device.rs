@@ -896,7 +896,12 @@ fn a_person_types_a_new_password_two_times() {
         let child = device_with_terminal(Some(&terminal), &port, &create);
         let prompt = "Password of alice on the device: ";
         let mut text = type_password(&mut person, &terminal, prompt, &password);
-        text += &type_password(&mut person, &terminal, "Password of alice again: ", second);
+        text += &type_password(
+            &mut person,
+            &terminal,
+            "Password of alice on the device again: ",
+            second,
+        );
         assert!(!text.contains(&password));
         child
     };
@@ -1318,6 +1323,155 @@ fn an_application_is_installed_from_local_files() {
             device(&port, &[&install[..], &[&local("other.xpk")]].concat()),
             "The registry files have no entry for this archive.",
         );
+    });
+}
+
+#[test]
+fn the_settings_are_shown_and_changed() {
+    const TIME_ZONE: &str = "/configuration/system/time_zone.json";
+    const TIME_SERVERS: &str = "/configuration/system/sntp.json";
+    const HOST_NAME: &str = "/configuration/system/multicast_dns.json";
+    const WIFI: &str = "/configuration/system/wifi.json";
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let phrase = format!("test-{:?}", std::time::Instant::now());
+    let file = scratch.path().join("network");
+    fs::write(&file, format!("{phrase}\n")).unwrap();
+    let file = file.to_str().unwrap();
+    let network = format!(
+        r#"{{"version":1,"ssid":"Home","authentication":"wpa2_personal","credential":"{phrase}"}}"#
+    );
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let write = |responder: &mut Responder, path: &str, mode, content: &str| {
+                responder.expect_missing_path(&format!("{path}.transfer"));
+                responder.expect(Message::WriteBegin {
+                    path,
+                    size: content.len() as u64,
+                    mode: Some(mode),
+                });
+                responder.send(Message::Done);
+                responder.expect(Message::WriteData {
+                    data: content.as_bytes(),
+                });
+                responder.send(Message::Done);
+                responder.expect(Message::WriteEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: Sha256::digest(content).into(),
+                });
+                responder.send(Message::Done);
+            };
+            let read = |responder: &mut Responder, path: &str, content: &str| {
+                responder.expect(Message::Statistics { path });
+                responder.send(Message::FileStatistics {
+                    kind: EntryKind::File,
+                    size: content.len() as u64,
+                });
+                responder.expect(Message::Read { path });
+                responder.send(Message::Data {
+                    data: content.as_bytes(),
+                });
+                responder.send(Message::DataEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: Sha256::digest(content).into(),
+                });
+            };
+            let kitchen = r#"{"host_name":"kitchen"}"#;
+            responder.greet();
+            read(&mut responder, TIME_ZONE, r#"{"time_zone":"UTC0"}"#);
+            responder.expect_missing_path(TIME_SERVERS);
+            read(&mut responder, HOST_NAME, kitchen);
+            responder.end();
+
+            // This command has the name of the device.
+            responder.greet();
+            read(&mut responder, HOST_NAME, kitchen);
+            responder.end();
+
+            responder.greet();
+            responder.expect_missing_path(TIME_ZONE);
+            let content = r#"{"name":"Etc/UTC","time_zone":"UTC0"}"#;
+            write(&mut responder, TIME_ZONE, 0o644, content);
+            responder.expect_missing_path(TIME_SERVERS);
+            let content = r#"{"servers":["a.example","b.example"]}"#;
+            write(&mut responder, TIME_SERVERS, 0o644, content);
+            responder.end();
+
+            responder.greet();
+            write(&mut responder, WIFI, 0o600, &network);
+            responder.end();
+
+            responder.greet();
+            let content = r#"{"version":1,"ssid":"Cafe","authentication":"open","credential":""}"#;
+            write(&mut responder, WIFI, 0o600, content);
+            responder.end();
+
+            responder.greet();
+            assert_eq!(responder.receive_run(), "command_line_shell -c reboot");
+            responder.send(Message::Done);
+            // The device starts again, and another person opens a session.
+            responder.send_numbered(NO_REQUEST, welcome(SessionState::Privileged));
+        });
+        let output = successful(device(&port, &["settings"]));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "time zone\t-\tUTC0\ntime servers\t-\nhost name\tkitchen\n"
+        );
+        let change = |arguments: &[&str], text: &str| {
+            let output = successful(device(&port, &[&["settings"], arguments].concat()));
+            let shown = String::from_utf8(output.stderr).unwrap();
+            assert!(shown.contains(text), "{shown}");
+        };
+        change(
+            &["--host-name", "kitchen"],
+            "The device already has these settings. It uses them after `restart`.",
+        );
+        let servers = ["--time-servers", "a.example,b.example"];
+        change(
+            &[&["--time-zone", "Etc/UTC"], &servers[..]].concat(),
+            "The device uses the new settings after `restart`.",
+        );
+        let wifi = ["wifi", "Home", "--network-password-file", file];
+        successful(device(&port, &wifi));
+        successful(device(&port, &["wifi", "Cafe", "--open"]));
+        successful(device(&port, &["restart"]));
+
+        // These commands do not open the port.
+        failed(
+            device(&port, &["settings", "--time-zone", "Europe/Nowhere"]),
+            "is not a name of the IANA database",
+        );
+        failed(
+            device(&port, &[&wifi[..], &["--open"]].concat()),
+            "exclude each other",
+        );
+        failed(
+            device_with_terminal(None, &port, &["wifi", "Home"])
+                .wait_with_output()
+                .unwrap(),
+            "Without a terminal, use `--network-password-file`.",
+        );
+    });
+}
+
+/// The firmware makes the USB port of some boards.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_can_remove_the_port() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let controller = responder.port.get_ref().as_raw_fd();
+    // SAFETY: the descriptor is open. The command must not keep it open.
+    let result = unsafe { libc::fcntl(controller, libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(result, 0);
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            assert_eq!(responder.receive_run(), "command_line_shell -c reboot");
+            responder.send(Message::Done);
+        });
+        let output = successful(device(&port, &["restart"]));
+        let shown = String::from_utf8(output.stderr).unwrap();
+        assert!(shown.contains("did not refuse the restart"), "{shown}");
     });
 }
 

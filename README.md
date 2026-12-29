@@ -224,6 +224,27 @@ archive or from another repository cannot be updated: the command stops before t
 Do not run two installations on one board at the same time, because they use the same
 directory there.
 
+Show or change the settings of the board. A change needs a session with all rights, and
+the board uses it after the restart:
+
+```sh
+xila device --port "$PORT" --user alice settings
+xila device --port "$PORT" --user alice settings --time-zone Europe/Paris --host-name kitchen
+xila device --port "$PORT" --user alice settings --time-servers time.example.com,192.0.2.1
+xila device --port "$PORT" --user alice wifi "Home network"
+xila device --port "$PORT" --user alice restart
+```
+
+`wifi` asks for the password of the network, or reads the first line of
+`--network-password-file FILE`. Use `--open` for a network without a password. The board
+checks the network only after the restart, and `settings` does not show it. Only the
+Wi-Fi driver of the Espressif boards uses this network.
+
+`restart` ends without an error when the board did not refuse the request, also when the
+connection stops first. Open a session again to check it. Some boards make their USB port
+in the firmware, and this port goes away. The command accepts this on Linux. macOS and
+Windows were not checked.
+
 `push` gives a new device file the read, write and execute bits of the local
 file. An existing device file keeps its bits, so a pulled program stays
 executable when you push it back. Use `--mode` to set other bits, also on an
@@ -308,7 +329,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
 | `xila-tools-browser` (`crates/browser`) | WebAssembly module of the host sessions for a web page |
-| `xila-tools-management` (`crates/management`) | List, install, update and remove the applications of a device over a host session |
+| `xila-tools-management` (`crates/management`) | Manage the applications and the settings of a device over a host session |
 | `xila-tools-crash` (`crates/crash`) | Verify and symbolize XCR1 crash reports with a matching ELF file |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 

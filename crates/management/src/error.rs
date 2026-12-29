@@ -1,6 +1,8 @@
 use alloc::string::String;
 use core::fmt;
 
+use crate::Setting;
+
 /// Why a procedure failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -32,15 +34,21 @@ pub enum Error {
     NotSupported(&'static str),
     /// The command `package` refused the operation.
     Package { problem: Problem, report: Report },
-    /// The device cannot set its clock or make the directories of an installation. The
-    /// applications did not change.
+    /// The device cannot set its clock, make the directories of an installation, or remove
+    /// the file of an interrupted transfer. The applications and the present setting did not
+    /// change.
     Preparation(Report),
-    /// The device did not store a file of the installation, and gave this text. Its storage
-    /// can be full. The applications did not change.
+    /// The device did not store a file, and gave this text. Its storage can be full. The
+    /// applications did not change.
     NotStored(Report),
     /// The application is in place, but `package` reported an error after this, for example
     /// for a service. Use [`recover`](crate::recover) and read its text.
     Incomplete(Report),
+    /// The device cannot use this value. The procedure sent nothing, or the file of the
+    /// setting has other fields that leave no space for the value.
+    InvalidSetting(Setting),
+    /// The device refused to restart.
+    NotRestarted(Report),
     /// `package` succeeded, but the device has another archive of the application, or none.
     /// Another session changed it.
     OtherArchive,
@@ -177,12 +185,12 @@ impl fmt::Display for Error {
                 write!(formatter, "The firmware does not have the command `{program}`.")
             }
             Self::Preparation(report) => {
-                formatter.write_str("The device cannot prepare the installation.")?;
+                formatter.write_str("The device cannot prepare the change.")?;
                 report.quote(formatter)
             }
             Self::NotStored(report) => {
                 formatter.write_str(
-                    "The device did not store the files. If its storage is full, remove an application.",
+                    "The device did not store a file. If its storage is full, remove an application.",
                 )?;
                 report.quote(formatter)
             }
@@ -190,6 +198,11 @@ impl fmt::Display for Error {
                 formatter.write_str(
                     "The application is installed, but its installation is not complete.",
                 )?;
+                report.quote(formatter)
+            }
+            Self::InvalidSetting(setting) => setting.fmt(formatter),
+            Self::NotRestarted(report) => {
+                formatter.write_str("The device did not restart.")?;
                 report.quote(formatter)
             }
             Self::OtherArchive => {

@@ -13,11 +13,15 @@ mod applications;
 mod error;
 mod installation;
 mod procedure;
+mod settings;
 
 pub use applications::{Application, applications, recover, remove};
 pub use error::{Error, Problem, Report};
 pub use installation::{Installation, Installed, Step, install};
 pub use procedure::Procedure;
+pub use settings::{
+    Setting, Settings, TimeZone, Wifi, change_settings, restart, set_wifi, settings,
+};
 
 #[cfg(test)]
 mod tests;
