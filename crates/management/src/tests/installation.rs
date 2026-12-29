@@ -691,6 +691,15 @@ fn an_installation_that_cannot_be_correct_sends_no_request() {
         check(installation, Error::InvalidRepository(name.into()));
     }
 
+    // 2026 to 9999.
+    for time in [i64::MIN, 0, 1_767_225_599, 253_402_300_800, i64::MAX] {
+        let installation = Installation {
+            time,
+            ..installation()
+        };
+        check(installation, Error::InvalidTime);
+    }
+
     // The archive is not the one of the entry.
     let other = Installation {
         archive: b"Other".to_vec(),
@@ -720,6 +729,7 @@ fn each_error_has_a_text_for_a_person() {
     for (error, end) in [
         (Error::InvalidRepository("a b".into()), "of a repository."),
         (Error::InvalidEntry("/a/b c".into()), "Remove the file."),
+        (Error::InvalidTime, "Set it, then try again."),
         (Error::NoEntry, "or update this tool."),
         (Error::SeveralEntries, "for this archive."),
         (Error::UnknownOrigin, "The data of its users stays."),

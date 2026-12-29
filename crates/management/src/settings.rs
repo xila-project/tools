@@ -1,7 +1,7 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::{fmt, time::Duration};
 
-use console::{Answer, FailureCode, Password};
+use console::{Answer, FailureCode, Password, Session};
 use miniserde::json::{self, Number, Object, Value};
 
 use crate::{
@@ -90,10 +90,26 @@ impl fmt::Display for Setting {
 /// device then uses its default, and has no host name service when that file is not valid.
 pub fn settings() -> Procedure<Settings> {
     Procedure::new(async |requests| {
+        let file = read(&requests, &TIME_ZONE).await?;
+        let time_zone = file.get("time_zone").and_then(text).map(|rule| TimeZone {
+            name: file
+                .get("name")
+                .and_then(text)
+                .filter(|name| is_zone_name(name)),
+            rule,
+        });
+        let time_servers = match read(&requests, &TIME_SERVERS).await?.get("servers") {
+            Some(Value::Array(servers)) => servers.iter().map(text).collect(),
+            _ => None,
+        };
+        let file = read(&requests, &HOST_NAME).await?;
         Ok(Settings {
-            time_zone: read(&requests).await?.1,
-            time_servers: read(&requests).await?.1,
-            host_name: read(&requests).await?.1,
+            time_zone: time_zone.filter(is_time_zone),
+            time_servers: time_servers.filter(|servers: &Vec<_>| are_time_servers(servers)),
+            host_name: file
+                .get("host_name")
+                .and_then(text)
+                .filter(|name| is_host_name(name)),
         })
     })
 }
@@ -106,13 +122,30 @@ pub fn settings() -> Procedure<Settings> {
 /// ones that are different.
 pub fn change_settings(changes: Settings) -> Procedure<bool> {
     Procedure::new(async move |requests| {
-        check(changes.time_zone.as_ref())?;
-        check(changes.time_servers.as_ref())?;
-        check(changes.host_name.as_ref())?;
-        // Each file changes, also after another one changed.
-        Ok(change(&requests, changes.time_zone).await?
-            | change(&requests, changes.time_servers).await?
-            | change(&requests, changes.host_name).await?)
+        let mut files = Vec::new();
+        if let Some(zone) = changes.time_zone {
+            check(is_time_zone(&zone), &TIME_ZONE)?;
+            let rule = Some(Value::String(zone.rule));
+            let name = zone.name.map(Value::String);
+            files.push((&TIME_ZONE, vec![("time_zone", rule), ("name", name)]));
+        }
+        if let Some(servers) = changes.time_servers {
+            check(are_time_servers(&servers), &TIME_SERVERS)?;
+            let servers = servers.into_iter().map(Value::String).collect();
+            files.push((
+                &TIME_SERVERS,
+                vec![("servers", Some(Value::Array(servers)))],
+            ));
+        }
+        if let Some(name) = changes.host_name {
+            check(is_host_name(&name), &HOST_NAME)?;
+            files.push((&HOST_NAME, vec![("host_name", Some(Value::String(name)))]));
+        }
+        let mut is_changed = false;
+        for (file, fields) in files {
+            is_changed |= change(&requests, file, fields).await?;
+        }
+        Ok(is_changed)
     })
 }
 
@@ -128,7 +161,7 @@ pub fn set_wifi(wifi: Wifi) -> Procedure<()> {
     })
 }
 
-/// Restart the device. The session is over then: open it again.
+/// Restart the device. This ends the session: open it again.
 ///
 /// The device can stop before it confirms the start. The result is then [`Ok`] too, also
 /// when the device did not get the request. Only a new session shows that it is ready.
@@ -136,114 +169,78 @@ pub fn restart() -> Procedure<()> {
     Procedure::new(async |requests| {
         let arguments = vec!["-c".into(), "reboot".into()];
         match requests.run(SHELL, arguments, RESTART_SILENCE).await {
+            Ok((0, _)) => {
+                // The device can start again before the session finds the lost connection.
+                let interrupt = |session: &mut Session| {
+                    session.interrupt();
+                    Ok(())
+                };
+                let _ = requests.request(interrupt).await;
+                Ok(())
+            }
             // The device can stop before it sends the exit status.
-            Ok((0, _)) | Err(Error::NoResult(_)) => Ok(()),
+            Err(Error::NoResult(_)) => Ok(()),
             Ok((_, report)) => Err(Error::NotRestarted(report)),
             Err(error) => Err(error),
         }
     })
 }
 
-/// A setting in a JSON file. The rules are the ones of the services of the device: a
+/// The JSON file of a setting. The rules are the ones of the services of the device: a
 /// service that refuses its file only writes a line to the log.
-trait Record: PartialEq + Sized {
-    const PATH: &'static str;
+struct File {
+    setting: Setting,
+    path: &'static str,
     /// The service refuses a larger file.
-    const MAXIMUM_SIZE: usize;
-    const SETTING: Setting;
+    maximum_size: usize,
     /// The other field that the service reads, and its type. The service refuses the
     /// complete file when this type is different.
-    const OTHER: (&'static str, fn(&Value) -> bool);
-
-    fn read(file: &Object) -> Option<Self>;
-    fn is_valid(&self) -> bool;
-    fn write(self, file: &mut Object);
+    other: (&'static str, fn(&Value) -> bool),
 }
 
-impl Record for TimeZone {
-    const PATH: &'static str = "/configuration/system/time_zone.json";
-    const MAXIMUM_SIZE: usize = 256;
-    const SETTING: Setting = Setting::TimeZone;
-    const OTHER: (&str, fn(&Value) -> bool) = ("name", |name| {
+const TIME_ZONE: File = File {
+    setting: Setting::TimeZone,
+    path: "/configuration/system/time_zone.json",
+    maximum_size: 256,
+    other: ("name", |name| {
         matches!(name, Value::Null | Value::String(_))
-    });
+    }),
+};
 
-    fn read(file: &Object) -> Option<Self> {
-        Some(Self {
-            name: string(file, "name").filter(|name| is_zone_name(name)),
-            rule: string(file, "time_zone")?,
-        })
-    }
+const TIME_SERVERS: File = File {
+    setting: Setting::TimeServers,
+    path: "/configuration/system/sntp.json",
+    maximum_size: 1024,
+    other: ("resync_interval_seconds", |seconds| {
+        matches!(seconds, Value::Null | Value::Number(Number::U64(_)))
+    }),
+};
 
-    fn is_valid(&self) -> bool {
-        self.rule.len() <= 64
-            && time_zone::TimeZone::parse(&self.rule).is_ok()
-            && self.name.as_deref().is_none_or(is_zone_name)
-    }
+const HOST_NAME: File = File {
+    setting: Setting::HostName,
+    path: "/configuration/system/multicast_dns.json",
+    maximum_size: 512,
+    other: ("enabled", |enabled| {
+        matches!(enabled, Value::Null | Value::Bool(_))
+    }),
+};
 
-    fn write(self, file: &mut Object) {
-        file.insert("time_zone".into(), Value::String(self.rule));
-        match self.name {
-            Some(name) => file.insert("name".into(), Value::String(name)),
-            None => file.remove("name"),
-        };
-    }
+fn is_time_zone(zone: &TimeZone) -> bool {
+    zone.rule.len() <= 64
+        && time_zone::TimeZone::parse(&zone.rule).is_ok()
+        && zone.name.as_deref().is_none_or(is_zone_name)
 }
 
 fn is_zone_name(name: &str) -> bool {
     has_only(name, 64, b"/_-+")
 }
 
-/// The time servers.
-impl Record for Vec<String> {
-    const PATH: &'static str = "/configuration/system/sntp.json";
-    const MAXIMUM_SIZE: usize = 1024;
-    const SETTING: Setting = Setting::TimeServers;
-    const OTHER: (&str, fn(&Value) -> bool) = ("resync_interval_seconds", |seconds| {
-        matches!(seconds, Value::Null | Value::Number(Number::U64(_)))
-    });
-
-    fn read(file: &Object) -> Option<Self> {
-        let Value::Array(servers) = file.get("servers")? else {
-            return None;
-        };
-        let name = |server: &Value| match server {
-            Value::String(name) => Some(name.clone()),
-            _ => None,
-        };
-        servers.iter().map(name).collect()
-    }
-
-    fn is_valid(&self) -> bool {
-        (1..=3).contains(&self.len()) && self.iter().all(|server| has_only(server, 253, b".-:_"))
-    }
-
-    fn write(self, file: &mut Object) {
-        let servers = self.into_iter().map(Value::String).collect();
-        file.insert("servers".into(), Value::Array(servers));
-    }
+fn are_time_servers(servers: &[String]) -> bool {
+    (1..=3).contains(&servers.len()) && servers.iter().all(|name| has_only(name, 253, b".-:_"))
 }
 
-/// The host name.
-impl Record for String {
-    const PATH: &'static str = "/configuration/system/multicast_dns.json";
-    const MAXIMUM_SIZE: usize = 512;
-    const SETTING: Setting = Setting::HostName;
-    const OTHER: (&str, fn(&Value) -> bool) = ("enabled", |enabled| {
-        matches!(enabled, Value::Null | Value::Bool(_))
-    });
-
-    fn read(file: &Object) -> Option<Self> {
-        string(file, "host_name")
-    }
-
-    fn is_valid(&self) -> bool {
-        has_only(self, 63, b"-") && !self.starts_with('-') && !self.ends_with('-')
-    }
-
-    fn write(self, file: &mut Object) {
-        file.insert("host_name".into(), Value::String(self));
-    }
+fn is_host_name(name: &str) -> bool {
+    has_only(name, 63, b"-") && !name.starts_with('-') && !name.ends_with('-')
 }
 
 /// Whether `text` has 1 to `maximum` ASCII letters, digits and `others`.
@@ -254,25 +251,25 @@ fn has_only(text: &str, maximum: usize, others: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || others.contains(&byte))
 }
 
-fn check<T: Record>(value: Option<&T>) -> Result<(), Error> {
-    if value.is_none_or(T::is_valid) {
+fn check(is_valid: bool, file: &File) -> Result<(), Error> {
+    if is_valid {
         Ok(())
     } else {
-        Err(Error::InvalidSetting(T::SETTING))
+        Err(Error::InvalidSetting(file.setting))
     }
 }
 
-fn string(file: &Object, name: &str) -> Option<String> {
-    match file.get(name)? {
+fn text(value: &Value) -> Option<String> {
+    match value {
         Value::String(text) => Some(text.clone()),
         _ => None,
     }
 }
 
-/// The fields of a file and its value. There are no fields when the device cannot read the
-/// file or its service refuses it.
-async fn read<T: Record>(requests: &Requests) -> Result<(Object, Option<T>), Error> {
-    let content = match requests.request(|session| session.read(T::PATH)).await {
+/// The fields of a file. There are none when the device cannot read the file or its service
+/// refuses it.
+async fn read(requests: &Requests, file: &'static File) -> Result<Object, Error> {
+    let content = match requests.request(|session| session.read(file.path)).await {
         Ok(Answer::Content(content)) => content,
         Err(console::Error::Refused {
             code: FailureCode::NotFound | FailureCode::Failed | FailureCode::InvalidRequest,
@@ -280,31 +277,35 @@ async fn read<T: Record>(requests: &Requests) -> Result<(Object, Option<T>), Err
         }) => Vec::new(),
         answer => return Err(unexpected(answer)),
     };
-    let (other, has_type) = T::OTHER;
-    let file = core::str::from_utf8(&content)
+    let (other, has_type) = file.other;
+    Ok(core::str::from_utf8(&content)
         .ok()
         .and_then(|text| json::from_str(text).ok())
-        .filter(|file: &Object| file.get(other).is_none_or(has_type))
-        .unwrap_or_default();
-    let value = T::read(&file).filter(T::is_valid);
-    Ok((file, value))
+        .filter(|fields: &Object| fields.get(other).is_none_or(has_type))
+        .unwrap_or_default())
 }
 
-/// Write `value` when the device has another one. The other fields of the file stay.
-async fn change<T: Record>(requests: &Requests, value: Option<T>) -> Result<bool, Error> {
-    let Some(value) = value else {
-        return Ok(false);
-    };
-    let (mut file, present) = read(requests).await?;
-    if present.as_ref() == Some(&value) {
+/// Write the fields when the device has other ones. [`None`] removes a field. The other
+/// fields of the file stay.
+async fn change(
+    requests: &Requests,
+    file: &'static File,
+    changes: Vec<(&str, Option<Value>)>,
+) -> Result<bool, Error> {
+    let mut fields = read(requests, file).await?;
+    let present = json::to_string(&fields);
+    for (name, value) in changes {
+        match value {
+            Some(value) => fields.insert(name.into(), value),
+            None => fields.remove(name),
+        };
+    }
+    let content = json::to_string(&fields).into_bytes();
+    if content == present.as_bytes() {
         return Ok(false);
     }
-    value.write(&mut file);
-    let content = json::to_string(&file).into_bytes();
-    if content.len() > T::MAXIMUM_SIZE {
-        return Err(Error::InvalidSetting(T::SETTING));
-    }
-    store(requests, T::PATH, move || content, SETTINGS_MODE).await?;
+    check(content.len() <= file.maximum_size, file)?;
+    store(requests, file.path, move || content, SETTINGS_MODE).await?;
     Ok(true)
 }
 

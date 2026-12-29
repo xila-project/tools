@@ -2381,7 +2381,7 @@ dependencies = [
 [[package]]
 name = "xila-time-zone"
 version = "0.1.0"
-source = "git+https://github.com/xila-project/core?branch=main#d96dede9cb2b312f88c196bc93247bf088ab5091"
+source = "git+https://github.com/xila-project/core?branch=main#e2d8f8e61dbd42b1f212c2ef7e6a55a1626941ef"
 
 [[package]]
 name = "xila-tools"
@@ -2414,6 +2414,7 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "xila-tools-console",
+ "xila-tools-management",
 ]
 
 [[package]]

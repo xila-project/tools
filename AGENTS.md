@@ -64,11 +64,12 @@ All task names use `<namespace>:<command>`.
   protocol. It has no input, output, clock or thread, and must compile for
   `wasm32-unknown-unknown`. `xila device` uses it.
 - `crates/management` (`xila-tools-management`): sequences of requests that manage the
-  applications of a device. It has the same rules as `crates/console`, and `xila device`
-  uses it.
+  applications and the settings of a device. It has the same rules as `crates/console`.
+  `xila device` and `crates/browser` use it.
 - `crates/browser` (`xila-tools-browser`): the WebAssembly module of
-  `xila-tools-console` for a web page. It only converts the types, and is empty for
-  another target. A rule of the session belongs to `crates/console`. When you change
+  `xila-tools-console` and `xila-tools-management` for a web page. It only converts the
+  types, and is empty for another target. A rule or a sequence of requests belongs to one
+  of these two crates. When you change
   its interface, change `src/types.d.ts` and the tests in `tests/` too.
 - `crates/crash` (`xila-tools-crash`): verifies and symbolizes XCR1 crash
   reports with a matching ELF file. `xila crash` uses it.

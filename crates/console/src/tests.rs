@@ -431,6 +431,7 @@ fn a_shell_prompt_starts_the_responder_only_during_the_opening() {
 fn the_state_and_the_services_limit_the_requests() {
     let mut board = Board::open(SessionState::SignInRequired);
     let session = &mut board.session;
+    assert_eq!(session.check_ready(), Err(Error::NotPermitted));
     assert_eq!(session.enable(), Err(Error::NotPermitted));
     assert_eq!(session.list("/"), Err(Error::NotPermitted));
     assert_eq!(session.read("/file"), Err(Error::NotPermitted));
@@ -446,6 +447,7 @@ fn the_state_and_the_services_limit_the_requests() {
         services: Services::default(),
     });
     let session = &mut board.session;
+    assert_eq!(session.check_ready(), Err(Error::Unsupported));
     assert_eq!(session.list("/"), Err(Error::Unsupported));
     assert_eq!(session.screenshot(), Err(Error::Unsupported));
 
@@ -467,7 +469,9 @@ fn the_state_and_the_services_limit_the_requests() {
         );
     }
     assert_eq!(session.list(&"a".repeat(200)), Err(Error::TooLong));
+    assert_eq!(session.check_ready(), Ok(()));
     session.statistics("/file").unwrap();
+    assert_eq!(session.check_ready(), Err(Error::Busy));
     assert_eq!(session.list("/"), Err(Error::Busy));
 }
 

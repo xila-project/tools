@@ -1,20 +1,23 @@
-//! JavaScript interface of the session of `xila-tools-console`, for a web page.
+//! JavaScript interface of the session of `xila-tools-console` and of the procedures of
+//! `xila-tools-management`, for a web page.
 //!
-//! This crate changes only the types. A rule of the session belongs to
-//! `xila-tools-console`, so that `xila device` has it too.
+//! This crate changes only the types. A rule of the session or of a procedure belongs to
+//! one of these two crates, so that `xila device` has it too.
 
 #![cfg(target_arch = "wasm32")]
 
 mod event;
+mod operation;
 
 use core::time::Duration;
 use std::collections::VecDeque;
 
-use console::{FrameLimit, Options, Password, Session};
+use console::{Error, Event, FrameLimit, Options, Password, Session};
 use js_sys::{JsString, Uint8Array};
+use management::{Procedure, Step};
 use wasm_bindgen::prelude::*;
 
-use event::{Request, error, object};
+use event::{Request, completed, convert, error, object};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = include_str!("types.d.ts");
@@ -56,7 +59,10 @@ pub struct ConsoleSession {
     session: Session,
     /// The answers of the session do not name their request.
     request: Request,
-    /// The events of the requests before the present one.
+    /// The present operation of `manage`. The answers of the session belong to it.
+    procedure: Option<Procedure<JsValue>>,
+    /// The last step that the page got.
+    step: Option<Step>,
     events: VecDeque<JsValue>,
 }
 
@@ -79,6 +85,8 @@ impl ConsoleSession {
         Self {
             session: Session::new(selected),
             request: Request::Open,
+            procedure: None,
+            step: None,
             events: VecDeque::new(),
         }
     }
@@ -88,11 +96,13 @@ impl ConsoleSession {
         self.session.receive(&bytes, duration(now));
         // They can have a secret, for example the content of a file.
         console::erase(&mut bytes);
+        self.handle_events();
     }
 
     /// Repeat a request, end it, or keep the session open, when this is necessary.
     pub fn advance(&mut self, now: f64) {
         self.session.advance(duration(now));
+        self.handle_events();
     }
 
     /// The time of the next necessary `advance`. It can be in the past.
@@ -118,7 +128,7 @@ impl ConsoleSession {
 
     #[wasm_bindgen(js_name = nextEvent, unchecked_return_type = "ConsoleEvent | undefined")]
     pub fn next_event(&mut self) -> Option<JsValue> {
-        self.events.pop_front().or_else(|| self.convert_event())
+        self.events.pop_front()
     }
 
     /// Start a session, or start again after `closed`.
@@ -214,6 +224,29 @@ impl ConsoleSession {
         })
     }
 
+    /// Start an operation with more than one request. `completed` or `failed` ends it. When
+    /// the session is over too, `closed` follows.
+    pub fn manage(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Operation")] operation: &JsValue,
+    ) -> Result {
+        self.session
+            .check_ready()
+            .map_err(|reason| error(&reason))?;
+        let mut procedure =
+            operation::procedure(operation).ok_or_else(|| error(&Error::InvalidArgument))?;
+        match procedure.start(&mut self.session) {
+            Some(Ok(result)) => self.events.push_back(completed(result)),
+            Some(Err(reason)) => return Err(operation::error(&reason)),
+            None => {
+                self.procedure = Some(procedure);
+                self.step = None;
+                self.show_step(0);
+            }
+        }
+        Ok(())
+    }
+
     /// End the session. The board shows its prompt again.
     pub fn end(&mut self) -> Result {
         self.start(self.request, Session::end)
@@ -222,6 +255,7 @@ impl ConsoleSession {
     /// Stop the present request or program with Control+C, and end the session.
     pub fn interrupt(&mut self) {
         self.session.interrupt();
+        self.handle_events();
     }
 
     fn start(
@@ -230,16 +264,64 @@ impl ConsoleSession {
         start: impl FnOnce(&mut Session) -> core::result::Result<(), console::Error>,
     ) -> Result {
         start(&mut self.session).map_err(|reason| error(&reason))?;
-        while let Some(event) = self.convert_event() {
-            self.events.push_back(event);
-        }
         self.request = request;
         Ok(())
     }
 
-    fn convert_event(&mut self) -> Option<JsValue> {
-        let event = self.session.next_event()?;
-        Some(event::convert(event, self.request))
+    /// Give the events of the session to the page or to the procedure. The procedure can
+    /// start its next request then, so do this before the page takes the output.
+    fn handle_events(&mut self) {
+        while let Some(event) = self.session.next_event() {
+            let Some(procedure) = &mut self.procedure else {
+                self.events.push_back(convert(event, self.request));
+                continue;
+            };
+            let (answer, closed) = match event {
+                Event::Completed(answer) => (Ok(answer), None),
+                Event::Failed(reason) => (Err(reason), None),
+                // `Error::Closed` has the code of a request that is not permitted.
+                Event::Closed(reason) => (
+                    Err(reason.clone().unwrap_or(Error::NoAnswer)),
+                    Some(Event::Closed(reason)),
+                ),
+                Event::Output(bytes) => {
+                    procedure.output(&bytes);
+                    continue;
+                }
+                Event::Progress(bytes) => {
+                    self.show_step(bytes);
+                    continue;
+                }
+                event => {
+                    self.events.push_back(convert(event, self.request));
+                    continue;
+                }
+            };
+            let result = procedure.answer(&mut self.session, answer);
+            self.show_step(0);
+            if let Some(result) = result {
+                self.procedure = None;
+                self.events.push_back(match result {
+                    Ok(result) => completed(result),
+                    Err(reason) => event::failed(operation::error(&reason)),
+                });
+            }
+            self.events
+                .extend(closed.map(|event| convert(event, self.request)));
+        }
+    }
+
+    /// Give the step of the procedure to the page when it is a new one. `bytes` is the
+    /// progress of the present file.
+    fn show_step(&mut self, bytes: u64) {
+        let mut step = self.procedure.as_ref().and_then(Procedure::step);
+        if let Some(Step::Send { sent, .. }) = &mut step {
+            *sent += bytes;
+        }
+        if step != self.step {
+            self.step = step;
+            self.events.extend(step.map(operation::convert_step));
+        }
     }
 }
 

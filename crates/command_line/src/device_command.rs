@@ -330,6 +330,7 @@ impl<'a> PreparedCommand<'a> {
                 registry_files,
                 repository,
                 allow_services,
+                SystemTime::now(),
             )?),
             DeviceCommand::RemoveApplication { name } => Self::RemoveApplication(name),
             DeviceCommand::RecoverApplications => Self::RecoverApplications,
@@ -562,6 +563,7 @@ fn read_installation(
     registry_files: &str,
     repository: Option<&str>,
     allow_services: bool,
+    now: SystemTime,
 ) -> Result<Installation> {
     const ROOT: &str = "/registry";
     let registry = DirectoryContent::read(Path::new(registry_files), ROOT)?;
@@ -570,7 +572,10 @@ fn read_installation(
         .into_iter()
         .map(|(local, remote)| Ok((remote[ROOT.len() + 1..].into(), fs::read(local)?)))
         .collect::<io::Result<_>>()?;
-    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    // The installation refuses 0, for a clock before 1970.
+    let time = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
     Ok(Installation {
         archive: fs::read(archive)?,
         registry_files,
@@ -905,6 +910,29 @@ mod tests {
         let error =
             execute(DeviceCommandLine::from_args(arguments.into_iter()).unwrap()).unwrap_err();
         assert!(error.to_string().contains("greater than zero"));
+    }
+
+    #[test]
+    fn an_installation_needs_a_correct_clock() {
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("archive");
+        fs::write(&archive, b"Archive").unwrap();
+        let archive = archive.to_str().unwrap();
+        let registry = directory.path().to_str().unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        let epoch = SystemTime::UNIX_EPOCH;
+        for (now, end) in [
+            (epoch - day, "Set it, then try again."),
+            (epoch + day, "Set it, then try again."),
+            // The next check: the directory has no entry.
+            (epoch + 21_000 * day, "or update this tool."),
+        ] {
+            let installation = read_installation(archive, registry, None, false, now).unwrap();
+            let mut session = console::Session::new(console::Options::default());
+            let result = management::install(installation).start(&mut session);
+            let text = result.unwrap().unwrap_err().to_string();
+            assert!(text.ends_with(end), "{text}");
+        }
     }
 
     #[test]

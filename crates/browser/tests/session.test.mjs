@@ -4,109 +4,25 @@
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { crc32 } from "node:zlib";
 
-const module = new URL("../../../target/browser-module/", import.meta.url);
-const { ConsoleSession, default: start, serialSettings } = await import(
-  new URL("xila_tools_browser.js", module)
-);
-const { memory } = await start({
-  module_or_path: await readFile(new URL("xila_tools_browser_bg.wasm", module)),
-});
+import {
+  Board,
+  DONE,
+  completed,
+  failure,
+  field,
+  frame,
+  little,
+  memory,
+  serialSettings,
+  throwing,
+  welcome,
+} from "./board.mjs";
 // Node.js removes the types. The page uses the module that this file started.
 const { connect } = await import("./page.ts");
 
-const DONE = [0x82];
-const states = {
-  "account-required": 0,
-  "sign-in-required": 1,
-  disabled: 2,
-  unprivileged: 3,
-  privileged: 4,
-};
-
-const little = (value, size) =>
-  Array.from({ length: size }, (_, index) => Math.floor(value / 256 ** index) % 256);
-const field = (value) => {
-  const bytes = Buffer.from(value);
-  return [...little(bytes.length, 2), ...bytes];
-};
-const failure = (code, text) => [0x83, code, ...field(text)];
 const property = (identifier, value) => [0x8a, identifier, ...field(value)];
-const welcome = (state, services = 1) => [0x81, 5, states[state], ...little(512, 2), services];
-
-function frame(number, body) {
-  const bytes = Buffer.from([number, ...body]);
-  return Buffer.from(`~XC${Buffer.concat([bytes, Buffer.from(little(crc32(bytes), 4))]).toString("base64")}\n`);
-}
-
-/** A session and the board at the other end of its cable. */
-class Board {
-  now = 1000.125;
-  number = 0;
-
-  constructor(options) {
-    this.session = new ConsoleSession(options);
-  }
-
-  static open(state, options) {
-    const board = new Board(options);
-    board.session.open();
-    board.expect(0x01, [5, 5]);
-    board.answer(welcome(state));
-    const status = { state, fileTransfer: true, debugging: false };
-    assert.deepEqual(board.events(), [completed("open", { status })]);
-    return board;
-  }
-
-  /** The session sent this request and nothing else. */
-  expect(kind, body) {
-    const [prefix, content] = [Buffer.from("~XC"), this.session.takeOutput()];
-    assert.ok(content, "the session sent nothing");
-    assert.equal(this.session.takeOutput(), undefined);
-    assert.deepEqual(Buffer.from(content.subarray(0, 3)), prefix);
-    const bytes = Buffer.from(Buffer.from(content.subarray(3)).toString(), "base64");
-    this.number = bytes[0];
-    assert.equal(bytes[1], kind);
-    if (body) {
-      assert.deepEqual([...bytes.subarray(2, -4)], body);
-    }
-  }
-
-  answer(...bodies) {
-    this.session.receive(Buffer.concat(bodies.map((body) => frame(this.number, body))), this.now);
-  }
-
-  events() {
-    const events = [];
-    for (let event; (event = this.session.nextEvent()); ) {
-      events.push(event);
-    }
-    return events;
-  }
-
-  /** The only event is a failure of this kind. */
-  expectFailure(type, code, message) {
-    const [event, ...others] = this.events();
-    assert.deepEqual(others, []);
-    assert.equal(event.type, type);
-    assertError(event.error, code, message);
-  }
-}
-
-const completed = (request, fields) => ({ type: "completed", result: { request, ...fields } });
-
-function assertError(error, code, message) {
-  assert.ok(error instanceof Error);
-  assert.equal(error.code, code);
-  if (message !== undefined) {
-    assert.equal(error.message, message);
-  }
-  return true;
-}
-const throwing = (code) => (error) => assertError(error, code);
 
 test("the settings of the serial port", () => {
   assert.deepEqual(serialSettings(), {

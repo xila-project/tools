@@ -6,8 +6,9 @@ name=xila_tools_browser
 output=target/browser-module
 archive=target/xila-tools-browser.tar.gz
 
+# The small form of SHA-256: the serial port is slower than it.
 # The module must not depend on the directories of the computer that builds it.
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=tools --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust"
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg sha2_backend_soft=\"compact\" --remap-path-prefix=$PWD=tools --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust"
 cargo build --locked --package xila-tools-browser --target wasm32-unknown-unknown --profile browser
 wasm-bindgen --target web --remove-name-section --remove-producers-section \
   --out-dir "$output" --out-name "$name" \

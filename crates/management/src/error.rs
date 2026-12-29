@@ -12,6 +12,8 @@ pub enum Error {
     InvalidRepository(String),
     /// The name of this file in the directory for installations is not permitted.
     InvalidEntry(String),
+    /// The time of an installation is before 2026 or after 9999.
+    InvalidTime,
     /// No registry file is the entry of the archive.
     NoEntry,
     /// The registry files have entries of two applications for the archive.
@@ -165,6 +167,8 @@ impl fmt::Display for Error {
                 formatter,
                 "The device has the file {path:?}. Its name is not permitted there. Remove the file."
             ),
+            Self::InvalidTime => formatter
+                .write_str("The clock of this computer is not correct. Set it, then try again."),
             Self::NoEntry => formatter.write_str(
                 "The registry files have no entry for this archive. Get the archive and the files again, or update this tool.",
             ),

@@ -83,26 +83,41 @@ impl Drop for Port {
     }
 }
 
+/// `serialport` has no kind for some errors of a port that goes away.
+fn lost_port(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::Other => io::Error::new(io::ErrorKind::BrokenPipe, error),
+        _ => error,
+    }
+}
+
 impl Read for Port {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
         self.cancellation.check()?;
-        self.inner.read(data)
+        self.inner.read(data).map_err(lost_port)
     }
 }
 
 impl Write for Port {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.inner.write(data)
+        self.inner.write(data).map_err(lost_port)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+        self.inner.flush().map_err(lost_port)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_without_a_kind_is_a_lost_port() {
+        let kind = |kind| lost_port(io::Error::new(kind, "Text")).kind();
+        assert_eq!(kind(io::ErrorKind::Other), io::ErrorKind::BrokenPipe);
+        assert_eq!(kind(io::ErrorKind::TimedOut), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn reports_an_existing_interrupt_handler() {

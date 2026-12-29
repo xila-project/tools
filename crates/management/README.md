@@ -1,10 +1,11 @@
 # xila-tools-management
 
 Management of the applications and the settings of a Xila device over a session of
-[`xila-tools-console`](../console/README.md). `xila device` uses this crate.
+[`xila-tools-console`](../console/README.md). `xila device` uses this crate, and a web page
+uses it through [`xila-tools-browser`](../browser/README.md).
 
-The crate has no input, output, clock or thread. It compiles for
-`wasm32-unknown-unknown`, so a web page can use the same code.
+The crate has no input, output, clock or thread, and compiles for
+`wasm32-unknown-unknown`.
 
 ## Use
 
@@ -19,7 +20,7 @@ Each function returns a `Procedure`, a sequence of requests on one session:
 | `settings` | The time zone, the time servers and the host name |
 | `change_settings` | Changes some of these settings |
 | `set_wifi` | Saves the Wi-Fi network |
-| `restart` | Restarts the device. The session is over then. Open it again to check the restart |
+| `restart` | Restarts the device and ends the session. Open it again to check the restart |
 
 The caller operates the session as for one request, and does these steps:
 
@@ -27,6 +28,8 @@ The caller operates the session as for one request, and does these steps:
 2. Give the bytes of each event `Output` to `output`.
 3. At the end of the request, give its answer or its error to `answer`. It starts the
    next request, or gives the result. A call after the result does nothing.
+
+`map` converts the result, so that a caller can keep each procedure in one type.
 
 ```rust
 # use console as xila_tools_console;
@@ -96,6 +99,9 @@ session overwrite the memory of the password after its use.
 only its exit status. The text of the command is for a person: show it as text, and never
 as markup. It can have control characters.
 
+The session can find after a pause that its status does not permit the operation. The
+error is then `console::Error::NotPermitted`, and the device got no request.
+
 `Error::NoResult` is the end of the session during a change. The change can be complete,
 partial or not started. Read `applications` again, and use `recover`.
 
@@ -108,7 +114,7 @@ console. Read `applications` again after a change.
 - `package` has a time limit without output: 600 seconds for an installation, and 120
   seconds for a removal and a recovery.
 - `install` replaces the time of the device with the time of the caller, also when the
-  device has a better time.
+  device has a better time. It refuses a time before 2026.
 - Two sessions use the same directory on the device. Do not start two installations at the
   same time: one can remove the files of the other. The device refuses a damaged archive.
 - `Error::NotStored` has no exact reason: the protocol has no code for a full storage.

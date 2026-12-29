@@ -228,6 +228,7 @@ fn the_applications_are_the_records_of_the_device() {
         entry("org.example.removed.json"),
         entry("org.example.damaged.json"),
         entry("org.example.other.json"),
+        entry("org.example.first.json"),
         // They are not records, and no path is made from them.
         entry("org.example.first.json.new"),
         entry("../../../wifi.json"),
@@ -243,6 +244,8 @@ fn the_applications_are_the_records_of_the_device() {
     board.answer_file("org.example.damaged.json", "{");
     // The record belongs to another package.
     board.answer_file("org.example.other.json", &record("org.example.first"));
+    // The order of the device stays for equal names.
+    board.answer_file("org.example.first.json", "{");
 
     let applications = board.result.take().unwrap().unwrap();
     let found: Vec<_> = applications
@@ -260,6 +263,7 @@ fn the_applications_are_the_records_of_the_device() {
         [
             ("org.example.damaged", None),
             ("org.example.first", Some("1.2.0")),
+            ("org.example.first", None),
             ("org.example.other", None),
             ("org.example.second", Some("1.2.0")),
         ]
@@ -353,6 +357,21 @@ fn a_change_runs_the_command_of_the_device() {
         }
         board.expect_result(Ok(report("Removed.")));
     }
+}
+
+/// A web page converts each result to one type.
+#[test]
+fn a_converted_procedure_has_the_same_requests() {
+    let mut board = Board::new(restart().map(|()| "Restarted"));
+    board.expect("run command_line_shell -c reboot");
+    board.answer(&[
+        Message::Done,
+        Message::Exited {
+            status: 0,
+            output_size: 0,
+        },
+    ]);
+    board.expect_result(Ok("Restarted"));
 }
 
 /// The device sent more bytes than the session received.

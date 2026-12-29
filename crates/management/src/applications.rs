@@ -45,17 +45,21 @@ pub fn applications() -> Procedure<Vec<Application>> {
             else {
                 continue;
             };
-            if entry.statistics.size > MAXIMUM_RECORD {
-                applications.push(Application {
+            let application = if entry.statistics.size > MAXIMUM_RECORD {
+                Some(Application {
                     name: name.into(),
                     origin: None,
-                });
+                })
             } else {
                 // Another session can remove the application.
-                applications.extend(application(&requests, name).await?);
+                application(&requests, name).await?
+            };
+            if let Some(application) = application {
+                let index = applications
+                    .partition_point(|other: &Application| other.name <= application.name);
+                applications.insert(index, application);
             }
         }
-        applications.sort_by(|first, second| first.name.cmp(&second.name));
         Ok(applications)
     })
 }

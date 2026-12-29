@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Host sessions for the Xila console protocol in a web page"
+description = "Host sessions and management of a Xila device in a web page"
 
 [lints]
 workspace = true
@@ -18,5 +18,6 @@ crate-type = ["cdylib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console = { package = "xila-tools-console", path = "../console" }
 js-sys = "0.3"
+management = { package = "xila-tools-management", path = "../management" }
 # The version of the `wasm-bindgen` command in `mise.toml` must be the same.
 wasm-bindgen = "=0.2.130"
