@@ -24,6 +24,9 @@ pub struct Identity {
     /// Algorithm, a colon and the digest.
     pub flash_layout: Option<String>,
     pub locale: Option<String>,
+    /// Number that identifies the storage formats of the firmware. It says nothing
+    /// about the content of the storage. [`None`] is unknown, and not compatible.
+    pub storage_format: Option<u16>,
     /// Size of the system volume in bytes. Only after the sign-in.
     pub storage_size: Option<u64>,
     /// Free space of the system volume in bytes. Only after the sign-in.
@@ -40,6 +43,7 @@ impl Identity {
             property::TARGET => &mut self.target,
             property::FLASH_LAYOUT => &mut self.flash_layout,
             property::LOCALE => &mut self.locale,
+            property::STORAGE_FORMAT => return self.storage_format = value.parse().ok(),
             property::STORAGE_SIZE => return self.storage_size = value.parse().ok(),
             property::STORAGE_FREE => return self.storage_free = value.parse().ok(),
             // A newer board can have more properties.

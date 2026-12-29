@@ -737,6 +737,7 @@ fn identify_shows_the_device_and_the_state_of_the_session() {
                 for (identifier, value) in [
                     (property::BOARD, "test-board"),
                     (property::FLASH_LAYOUT, "sha256:00"),
+                    (property::STORAGE_FORMAT, "1"),
                 ] {
                     responder.send(Message::Property { identifier, value });
                 }
@@ -747,7 +748,9 @@ fn identify_shows_the_device_and_the_state_of_the_session() {
             let output = successful(device(&port, &["identify"]));
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
-                format!("board\ttest-board\nflash layout\tsha256:00\nsession\t{text}\n")
+                format!(
+                    "board\ttest-board\nflash layout\tsha256:00\nstorage format\t1\nsession\t{text}\n"
+                )
             );
             worker.join().unwrap()
         });

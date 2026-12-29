@@ -49,8 +49,8 @@ pub struct DeviceCommandLine<'a> {
 pub enum DeviceCommand<'a> {
     /// Show the board, its firmware and the state of the session.
     ///
-    /// This needs no sign-in at the login prompt. The storage values show only
-    /// after a sign-in, and only when the firmware gives them.
+    /// This needs no sign-in at the login prompt. The size and the free space of the
+    /// storage show only after a sign-in, and only when the firmware gives them.
     Identify,
     /// Create the first account of the device, a member of the group `sudo`.
     ///
@@ -367,6 +367,10 @@ fn write_identity(
         ("target", identity.target),
         ("flash layout", identity.flash_layout),
         ("locale", identity.locale),
+        (
+            "storage format",
+            identity.storage_format.map(|format| format.to_string()),
+        ),
         ("storage size", size(identity.storage_size)),
         ("storage free", size(identity.storage_free)),
         ("session", state),
