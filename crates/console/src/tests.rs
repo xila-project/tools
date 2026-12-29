@@ -947,7 +947,9 @@ fn a_session_without_requests_stays_open() {
     for _ in 0..4 {
         board.wait(3);
         board.expect(operation::HELLO);
+        assert_ne!(board.session.last_answer(), Some(board.now));
         board.answer(welcome(SessionState::Privileged));
+        assert_eq!(board.session.last_answer(), Some(board.now));
         board.expect_silence();
     }
     // A request waits for the answer to `Hello`.

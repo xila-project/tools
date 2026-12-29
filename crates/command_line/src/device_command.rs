@@ -27,7 +27,7 @@ pub struct DeviceCommandLine<'a> {
     #[arg(long, value_name = "PORT")]
     port: &'a str,
     /// Serial speed in bits per second.
-    #[arg(long, value_name = "RATE", default_value_t = 115_200)]
+    #[arg(long, value_name = "RATE", default_value_t = console::BAUD_RATE)]
     baud_rate: u32,
     /// Device idle timeout in seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]

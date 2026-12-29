@@ -46,6 +46,30 @@ impl Drop for Password {
     }
 }
 
+/// The content of a file to write. Its memory is overwritten at the end of its use,
+/// because a file can have a password.
+pub(crate) struct Content(Vec<u8>);
+
+impl From<Vec<u8>> for Content {
+    fn from(content: Vec<u8>) -> Self {
+        Self(content)
+    }
+}
+
+impl core::ops::Deref for Content {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Content {
+    fn drop(&mut self) {
+        erase(&mut self.0);
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) enum WriteStage {
     Begin,
@@ -84,7 +108,7 @@ pub(crate) enum Operation {
     Write {
         path: String,
         mode: Option<u16>,
-        content: Vec<u8>,
+        content: Content,
         written: usize,
         /// Largest number of bytes in one frame.
         block: usize,
@@ -199,7 +223,7 @@ impl Operation {
             },
             Self::Write { content, .. } => Message::WriteEnd {
                 algorithm: HashAlgorithm::Sha256,
-                digest: Sha256::digest(content).into(),
+                digest: Sha256::digest(&**content).into(),
             },
             Self::Remove { path } => Message::Remove { path },
             Self::Run {
