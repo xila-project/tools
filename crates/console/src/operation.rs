@@ -93,6 +93,8 @@ pub(crate) enum Operation {
         path: String,
         arguments: String,
         started: bool,
+        /// Number of received output bytes. It wraps, as the number of the device.
+        output_size: u32,
         /// Longest time without output of the program.
         silence: Option<Duration>,
     },
@@ -109,6 +111,8 @@ pub(crate) enum Step {
     Wait,
     /// More bytes of a file arrived.
     Progress(u64),
+    /// Output of a program.
+    Output(Vec<u8>),
     /// Send the next message. A write gives its complete bytes.
     Next(Option<u64>),
     Complete(Answer),
@@ -350,9 +354,31 @@ impl Operation {
                 Step::Wait
             }
             // The `Done` before can be lost.
-            (Self::Run { .. }, Message::Exited { status }) => {
-                Step::Complete(Answer::Exited(status))
+            (
+                Self::Run {
+                    started,
+                    output_size,
+                    ..
+                },
+                Message::Data { data },
+            ) => {
+                *started = true;
+                *output_size = output_size.wrapping_add(data.len() as u32);
+                Step::Output(data.into())
             }
+            (
+                Self::Run {
+                    output_size: received,
+                    ..
+                },
+                Message::Exited {
+                    status,
+                    output_size,
+                },
+            ) => Step::Complete(Answer::Exited {
+                status,
+                is_output_complete: *received == output_size,
+            }),
             (
                 Self::Screenshot { screenshot, .. },
                 Message::DebugResponse(Response::Screenshot(format)),

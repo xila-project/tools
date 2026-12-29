@@ -180,7 +180,7 @@ impl Upload {
             None => eprintln!("Uploading {size} bytes."),
         }
         connection.session.write(remote, content, mode)?;
-        connection.wait(&mut io::sink(), progress("Sent"))?;
+        connection.wait(progress("Sent"))?;
         eprintln!("Uploaded and verified {size} bytes.");
         Ok(())
     }
@@ -303,7 +303,7 @@ impl<'a> PreparedCommand<'a> {
             Self::Pull(remote, local, mut file) => {
                 eprintln!("Downloading {remote}.");
                 connection.session.read(remote)?;
-                let answer = connection.wait(&mut io::sink(), progress("Received"))?;
+                let answer = connection.wait(progress("Received"))?;
                 cancellation.check()?;
                 if let Answer::Content(content) = answer {
                     file.write_all(&content)?;
@@ -335,7 +335,15 @@ impl<'a> PreparedCommand<'a> {
                 connection.answer()?;
             }
             Self::Run(executable, arguments) => {
-                return connection.run(executable, &arguments, &mut output);
+                let (status, is_complete) = connection.run(executable, &arguments, &mut output)?;
+                if !is_complete {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("The output is not complete: a part of it is damaged or lost. The program ended with status {status}."),
+                    )
+                    .into());
+                }
+                return Ok(status);
             }
         }
         Ok(0)

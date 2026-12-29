@@ -253,10 +253,11 @@ impl Session {
     }
 
     /// Run a program: a name in `/applications/executables`, or an absolute
-    /// path. Its output arrives as [`Event::Text`].
+    /// path. Its output arrives as [`Event::Output`].
     ///
-    /// The session closes with [`Error::NoAnswer`] when the program has no
-    /// output for the time `silence`, or when the board does not confirm its start.
+    /// The session closes with [`Error::NoAnswer`] when no frame arrives for the
+    /// time `silence`, or when the board does not confirm the start of the program.
+    /// Other console text, for example the log, does not restart this time.
     pub fn run(
         &mut self,
         path: &str,
@@ -270,6 +271,7 @@ impl Session {
             path: path.into(),
             arguments: arguments.join("\0"),
             started: false,
+            output_size: 0,
             silence,
         })
     }
@@ -405,7 +407,7 @@ impl Session {
     }
 
     fn repeat_time(&self) -> Option<Duration> {
-        // The console can belong to the program or to the shell after these two.
+        // A repeat could start the program again, or go to the shell.
         if matches!(
             self.operation,
             None | Some(Operation::Run { .. } | Operation::End)
@@ -592,6 +594,7 @@ impl Session {
         match step {
             Step::Wait => {}
             Step::Progress(bytes) => self.events.push_back(Event::Progress(bytes)),
+            Step::Output(bytes) => self.events.push_back(Event::Output(bytes)),
             Step::Next(progress) => {
                 self.events.extend(progress.map(Event::Progress));
                 self.send_new();
@@ -609,10 +612,6 @@ impl Session {
     }
 
     fn receive_text(&mut self, text: &[u8], ends_line: bool) {
-        // Before `Done`, the text can be a log line: the request is possibly lost.
-        if matches!(self.operation, Some(Operation::Run { started: true, .. })) {
-            self.heard = Some(self.now);
-        }
         if let Some(echo) = &mut self.start.echo
             && ends_line
         {

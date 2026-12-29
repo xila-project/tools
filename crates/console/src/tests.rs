@@ -690,8 +690,8 @@ fn a_program_gives_its_output_and_its_exit_status() {
         arguments: "list\0two words",
     };
     let silence = Duration::from_secs(20);
-    // When `Done` is lost, the program can still end in time.
-    for (has_done, seconds) in [(true, 15), (false, 9)] {
+    // The first output also shows that the program started.
+    for has_done in [true, false] {
         board
             .session
             .run("package", &["list", "two words"], Some(silence))
@@ -700,14 +700,23 @@ fn a_program_gives_its_output_and_its_exit_status() {
         if has_done {
             board.answer(Message::Done);
         }
-        board.receive(b"First\r\nLast");
-        // The program owns the console: no `Hello` and no repeat.
-        board.wait(seconds);
+        board.receive(b"Log\r\n");
+        board.answer(Message::Data { data: b"First\n" });
+        board.answer(Message::Data { data: b"Last" });
+        // No `Hello` and no repeat, which could start the program again.
+        board.wait(15);
         assert_eq!(board.output(), b"");
-        board.answer(Message::Exited { status: 7 });
-        board.expect_event(Event::Text(b"First\n".to_vec()));
-        board.expect_event(Event::Text(b"Last".to_vec()));
-        board.expect_answer(Answer::Exited(7));
+        board.answer(Message::Exited {
+            status: 7,
+            output_size: 10,
+        });
+        board.expect_event(Event::Text(b"Log\n".to_vec()));
+        board.expect_event(Event::Output(b"First\n".to_vec()));
+        board.expect_event(Event::Output(b"Last".to_vec()));
+        board.expect_answer(Answer::Exited {
+            status: 7,
+            is_output_complete: true,
+        });
     }
     board.session.run("package", &[], Some(silence)).unwrap();
     board.expect(Message::Run {
@@ -716,12 +725,55 @@ fn a_program_gives_its_output_and_its_exit_status() {
     });
     board.answer(Message::Done);
     board.wait(19);
-    board.receive(b"Working\n");
-    board.wait(19);
-    board.expect_event(Event::Text(b"Working\n".to_vec()));
+    board.answer(Message::Data { data: b"Working\n" });
+    board.wait(10);
+    board.expect_event(Event::Output(b"Working\n".to_vec()));
+    // The log can continue when the program does not.
+    board.receive(b"Log\n");
+    board.expect_event(Event::Text(b"Log\n".to_vec()));
+    board.wait(9);
     board.expect_silence();
     board.wait(1);
     board.expect_close(Some(Error::NoAnswer), true);
+}
+
+/// The program ended well, and the person must know that its output has a gap.
+#[test]
+fn an_output_with_a_damaged_or_lost_frame_is_not_complete() {
+    let mut board = Board::open(SessionState::Privileged);
+    let first = Message::Data { data: b"First\n" };
+    let send: [fn(&mut Board, Message); 4] = [
+        Board::answer,
+        Board::damaged_answer,
+        |_, _| {},
+        // The count starts again with each program.
+        Board::answer,
+    ];
+    for (send, is_output_complete) in send.into_iter().zip([true, false, false, true]) {
+        board.session.run("package", &[], None).unwrap();
+        board.expect(Message::Run {
+            path: "package",
+            arguments: "",
+        });
+        board.answer(Message::Done);
+        // A long log line is not output.
+        board.receive(&[b'x'; 2 * MAXIMUM_LINE]);
+        board.receive(b"\n");
+        send(&mut board, first);
+        board.answer(Message::Data { data: b"Last\n" });
+        board.answer(Message::Exited {
+            status: 0,
+            output_size: 11,
+        });
+        if is_output_complete {
+            board.expect_event(Event::Output(b"First\n".to_vec()));
+        }
+        board.expect_event(Event::Output(b"Last\n".to_vec()));
+        board.expect_answer(Answer::Exited {
+            status: 0,
+            is_output_complete,
+        });
+    }
 }
 
 /// A log line does not show that the board received the request.
@@ -1062,7 +1114,10 @@ fn an_answer_to_another_request_ends_the_session() {
     // The terminal sends the request back.
     board.answer(Message::Remove { path: "/file" });
     board.expect_silence();
-    board.answer(Message::Exited { status: 0 });
+    board.answer(Message::Exited {
+        status: 0,
+        output_size: 0,
+    });
     board.expect_close(Some(Error::Protocol), true);
 }
 

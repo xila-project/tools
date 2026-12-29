@@ -89,8 +89,8 @@ pub(super) fn create(connection: &mut Connection, path: &str) -> Result<(), Fail
         .into());
     }
     let command = format!("mkdir {path}");
-    // The shell writes the reason of an error on the console.
-    let status = connection.run(SHELL, &["-c", &command], &mut io::stderr())?;
+    // The shell writes the reason of an error.
+    let (status, _) = connection.run(SHELL, &["-c", &command], &mut io::stderr())?;
     if status == 0 {
         Ok(())
     } else {

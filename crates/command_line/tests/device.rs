@@ -146,8 +146,13 @@ impl Responder {
             arguments: &format!("-c\0mkdir {path}"),
         });
         self.send(Message::Done);
-        self.text(text);
-        self.send(Message::Exited { status });
+        if !text.is_empty() {
+            self.send(Message::Data { data: text });
+        }
+        self.send(Message::Exited {
+            status,
+            output_size: text.len() as u32,
+        });
     }
 
     fn expect_upload(&mut self, path: &str, data: &[u8]) {
@@ -291,14 +296,17 @@ fn the_command_line_uses_the_console_protocol() {
                 path: "package",
                 arguments: "list\0--example\0two words",
             });
-            responder.text(b"First line\r\n");
+            responder.text(b"Log line\r\n");
             responder.send(Message::Done);
             for _ in 0..3 {
                 thread::sleep(Duration::from_millis(800));
-                responder.text(b"Working\n");
+                responder.send(Message::Data { data: b"Working\n" });
             }
-            responder.text(b"Last line");
-            responder.send(Message::Exited { status: 7 });
+            responder.send(Message::Data { data: b"Last line" });
+            responder.send(Message::Exited {
+                status: 7,
+                output_size: 33,
+            });
             responder.end();
 
             responder.greet();
@@ -356,11 +364,9 @@ fn the_command_line_uses_the_console_protocol() {
             &["run", "package", "--", "list", "--example", "two words"],
         );
         assert!(!output.status.success());
-        assert_eq!(
-            output.stdout,
-            b"First line\nWorking\nWorking\nWorking\nLast line"
-        );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("exited with status 7"));
+        assert_eq!(output.stdout, b"Working\nWorking\nWorking\nLast line");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains("Log line\n") && errors.contains("exited with status 7"));
         successful(device(&port, &["remove", REMOTE]));
         let source = local.to_str().unwrap();
         failed(
@@ -409,7 +415,7 @@ fn push_directory_creates_the_missing_directories_before_the_files() {
 
             // Without a directory, the host sends no file.
             responder.greet();
-            responder.expect_creation("/temporary/registry", b"Permission denied\r\n", 1);
+            responder.expect_creation("/temporary/registry", b"Permission denied\n", 1);
             responder.interrupt();
 
             responder.greet();
@@ -960,6 +966,51 @@ fn a_program_that_does_not_exist_stops_the_command() {
         });
         let output = device(&port, &["run", "missing"]);
         failed(output, "The program does not exist.");
+    });
+}
+
+/// The program ended well, and a file with its output has a gap.
+#[test]
+fn an_output_with_a_gap_is_an_error() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "package",
+                arguments: "",
+            });
+            responder.send(Message::Done);
+            responder.send(Message::Data { data: b"Last\n" });
+            responder.send(Message::Exited {
+                status: 0,
+                output_size: 11,
+            });
+            responder.interrupt();
+        });
+        let output = device(&port, &["run", "package"]);
+        assert_eq!(output.stdout, b"Last\n");
+        failed(output, "The output is not complete");
+    });
+}
+
+#[test]
+fn a_new_session_state_during_a_program_is_an_error() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "package",
+                arguments: "",
+            });
+            responder.send(Message::Done);
+            responder.send(welcome(SessionState::SignInRequired));
+            responder.interrupt();
+        });
+        let output = device(&port, &["run", "package"]);
+        assert_eq!(output.stdout, b"");
+        failed(output, "does not belong to the request");
     });
 }
 

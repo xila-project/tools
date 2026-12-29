@@ -217,13 +217,16 @@ files of the complete uploads stay on the device.
 
 Use absolute device paths. For `run`, a name in `/applications/executables`
 also works. The commands of the shell, for example `cat`, are not executables.
-`run` prints console output and reports a nonzero exit status as an
-error. It does not forward keyboard input. Console lines over 700 bytes can
-be lost. Use `--timeout` to change the host's 10-second idle timeout.
-Program output keeps a `run` session active. A program that prints nothing
-for longer than the timeout ends the command with an error. After a sign-in, the
-board ends the session after 10 seconds without a valid request. At a shell prompt,
-it does so after 60 seconds.
+`run` prints the output and the error output of the program, and reports a
+nonzero exit status as an error. The log of the board and other
+console text go to standard error. The input of the program is empty. Use
+`--timeout` to change the host's 10-second idle timeout.
+Each frame of the output restarts this timeout, also a frame that arrives with an
+error. Other console text does not. A program that prints nothing for longer than the
+timeout ends the command with an error. When a frame of the output is damaged or lost,
+the command ends with an error after the program. After a sign-in, the board ends the
+session after 10 seconds without a valid request. At a shell prompt, it does so after
+60 seconds.
 
 Control+C discards a partial download and sends an interrupt to the console.
 During a transfer, the responder discards its staging file and returns to

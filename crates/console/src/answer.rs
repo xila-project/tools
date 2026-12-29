@@ -79,8 +79,13 @@ pub enum Answer {
     Content(Vec<u8>),
     /// The pixels have the size of the screenshot.
     Screenshot(Screenshot, Vec<u8>),
-    /// Exit status of a program.
-    Exited(i32),
+    /// A program ended.
+    Exited {
+        status: i32,
+        /// False when the device sent another number of bytes than the session
+        /// received: a frame of the output is damaged or lost.
+        is_output_complete: bool,
+    },
     /// Of `write` and `remove`.
     Done,
 }
@@ -96,7 +101,9 @@ pub enum Event {
     Progress(u64),
     /// The status changed without a request, for example after a restart.
     Status(Status),
-    /// Console text: the output of a program or a log line.
+    /// Output and error output of the program that `run` started.
+    Output(Vec<u8>),
+    /// Console text that is not a frame, for example a log line.
     Text(Vec<u8>),
     /// The session is over, and its request too. There is no error after `end`
     /// and `interrupt`. `open` starts a new session.
