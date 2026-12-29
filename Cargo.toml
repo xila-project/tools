@@ -40,7 +40,10 @@ io_error = { package = "xila-io-error", git = "https://github.com/xila-project/c
 little_fs = { package = "xila-little-fs", git = "https://github.com/xila-project/core", branch = "main" }
 memory = { package = "xila-memory", git = "https://github.com/xila-project/core", branch = "main" }
 shared = { package = "xila-shared", git = "https://github.com/xila-project/core", branch = "main" }
-time_zone = { package = "xila-time-zone", git = "https://github.com/xila-project/core", branch = "main" }
+time_zone = { package = "xila-time-zone", git = "https://github.com/xila-project/core", branch = "main", features = [
+  "iana-all",
+  "iana-legacy-aliases",
+] }
 users = { package = "xila-users", git = "https://github.com/xila-project/core", branch = "main" }
 
 # - package_manager

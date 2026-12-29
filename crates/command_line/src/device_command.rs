@@ -7,7 +7,7 @@ use std::{
 
 use console::{Answer, EntryKind, FrameLimit, Identity, Password, SessionState, Status};
 use getargs_derive::{GetArgs, Subcommand};
-use management::{Installation, Report, Step};
+use management::{Installation, Report, Settings, Step, TimeZone, Wifi};
 
 use crate::Result;
 
@@ -154,6 +154,38 @@ pub enum DeviceCommand<'a> {
     ///
     /// Each other change of the applications does this first.
     RecoverApplications,
+    /// Show the settings of the device, or change them.
+    ///
+    /// Without an option, each line has the name of a setting and its value. The value is
+    /// `-` when the device uses its default. The time zone has its name, or `-`, and then
+    /// its rule. With options, the command changes these settings. The device uses them
+    /// after `restart`.
+    Settings {
+        /// Name of the IANA database, for example `Europe/Paris`.
+        #[arg(long, value_name = "NAME")]
+        time_zone: Option<&'a str>,
+        /// 1 to 3 time servers, with a comma between them.
+        #[arg(long, value_name = "NAMES")]
+        time_servers: Option<&'a str>,
+        /// Name of the device on the local network, without `.local`.
+        #[arg(long, value_name = "NAME")]
+        host_name: Option<&'a str>,
+    },
+    /// Save the Wi-Fi network of the device. The device uses it after `restart`.
+    ///
+    /// The command asks for the password of the network. It replaces the saved network.
+    Wifi {
+        #[arg(value_name = "NETWORK")]
+        network: &'a str,
+        /// Read the password of the network from the first line of this file.
+        #[arg(long, value_name = "FILE")]
+        network_password_file: Option<&'a str>,
+        /// The network has no password.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Restart the device.
+    Restart,
     /// Run an executable and display its output.
     ///
     /// The commands of the shell, for example `cat`, are not executables.
@@ -239,6 +271,11 @@ enum PreparedCommand<'a> {
     InstallApplication(Installation),
     RemoveApplication(&'a str),
     RecoverApplications,
+    Settings,
+    ChangeSettings(Settings),
+    /// `execute` gets the network, because it has a password.
+    Wifi,
+    Restart,
     Run(&'a str, Vec<&'a str>),
 }
 
@@ -296,6 +333,29 @@ impl<'a> PreparedCommand<'a> {
             )?),
             DeviceCommand::RemoveApplication { name } => Self::RemoveApplication(name),
             DeviceCommand::RecoverApplications => Self::RecoverApplications,
+            DeviceCommand::Settings {
+                time_zone: None,
+                time_servers: None,
+                host_name: None,
+            } => Self::Settings,
+            DeviceCommand::Settings {
+                time_zone,
+                time_servers,
+                host_name,
+            } => {
+                let time_zone = time_zone.map(|name| {
+                    TimeZone::from_name(name)
+                        .ok_or_else(|| format!("{name:?} is not a name of the IANA database."))
+                });
+                Self::ChangeSettings(Settings {
+                    time_zone: time_zone.transpose()?,
+                    time_servers: time_servers
+                        .map(|names| names.split(',').map(Into::into).collect()),
+                    host_name: host_name.map(Into::into),
+                })
+            }
+            DeviceCommand::Wifi { .. } => Self::Wifi,
+            DeviceCommand::Restart => Self::Restart,
             DeviceCommand::Run {
                 executable,
                 arguments,
@@ -328,6 +388,7 @@ impl<'a> PreparedCommand<'a> {
     fn execute(
         self,
         connection: &mut Connection,
+        network: Option<Wifi>,
         cancellation: Cancellation,
     ) -> Result<i32, Failure> {
         let mut output = io::stdout().lock();
@@ -434,6 +495,49 @@ impl<'a> PreparedCommand<'a> {
                 show(
                     report,
                     "No operation on the applications is interrupted now.",
+                );
+            }
+            Self::Settings => {
+                let settings = connection.perform(management::settings())?;
+                let time_zone = settings.time_zone.map(|zone| {
+                    let name = zone.name.unwrap_or("-".into());
+                    format!("{name}\t{}", zone.rule)
+                });
+                for (name, value) in [
+                    ("time zone", time_zone),
+                    (
+                        "time servers",
+                        settings.time_servers.map(|names| names.join(",")),
+                    ),
+                    ("host name", settings.host_name),
+                ] {
+                    writeln!(output, "{name}\t{}", value.as_deref().unwrap_or("-"))?;
+                }
+            }
+            Self::ChangeSettings(settings) => {
+                if connection.perform(management::change_settings(settings))? {
+                    eprintln!("The device uses the new settings after `restart`.");
+                } else {
+                    eprintln!(
+                        "The device already has these settings. It uses them after `restart`."
+                    );
+                }
+            }
+            Self::Wifi => {
+                let network = network.expect("`read_network` gives the network of `wifi`");
+                connection.perform(management::set_wifi(network))?;
+                eprintln!("The device uses the network after `restart`.");
+            }
+            Self::Restart => {
+                match connection.perform(management::restart()) {
+                    // The firmware makes the USB port of some boards, so the port goes away.
+                    Err(Failure::Local(error)) if error.kind() == io::ErrorKind::BrokenPipe => {
+                        connection.session.interrupt();
+                    }
+                    result => result?,
+                }
+                eprintln!(
+                    "The device did not refuse the restart. Open a session again to check it."
                 );
             }
             Self::Run(executable, arguments) => {
@@ -582,8 +686,9 @@ fn permission_bits(_: &Metadata) -> Option<u16> {
     None
 }
 
-/// Read the password of `user` from `file`, or from the terminal without an echo.
-fn read_password(user: &str, file: Option<&str>, is_new: bool) -> Result<Password> {
+/// Read a password from `file`, or from the terminal without an echo. `option` selects
+/// the file, and `owner` is the account or the network. `is_new` asks two times.
+fn read_password(owner: &str, file: Option<&str>, option: &str, is_new: bool) -> Result<Password> {
     let password = if let Some(path) = file {
         read_password_file(path)
             .map_err(|error| format!("Cannot read the password file {path}: {error}"))?
@@ -591,11 +696,11 @@ fn read_password(user: &str, file: Option<&str>, is_new: bool) -> Result<Passwor
         let ask = |text: String| match rpassword::prompt_password(text) {
             Ok(password) => Ok(Password::from(password)),
             Err(error) => Err(format!(
-                "Cannot read the password from the terminal: {error}. Without a terminal, use `--password-file`."
+                "Cannot read the password from the terminal: {error}. Without a terminal, use `{option}`."
             )),
         };
-        let password = ask(format!("Password of {user} on the device: "))?;
-        if is_new && ask(format!("Password of {user} again: "))? != password {
+        let password = ask(format!("Password of {owner}: "))?;
+        if is_new && ask(format!("Password of {owner} again: "))? != password {
             return Err("The two passwords are different.".into());
         }
         password
@@ -604,6 +709,36 @@ fn read_password(user: &str, file: Option<&str>, is_new: bool) -> Result<Passwor
         return Err("The password is empty.".into());
     }
     Ok(password)
+}
+
+/// The network of the command `wifi`.
+fn read_network(command: &DeviceCommand<'_>) -> Result<Option<Wifi>> {
+    let &DeviceCommand::Wifi {
+        network,
+        network_password_file: file,
+        open,
+    } = command
+    else {
+        return Ok(None);
+    };
+    if open && file.is_some() {
+        return Err("`--open` and `--network-password-file` exclude each other.".into());
+    }
+    let password = if open {
+        None
+    } else {
+        let owner = format!("the network {network:?}");
+        Some(read_password(
+            &owner,
+            file,
+            "--network-password-file",
+            false,
+        )?)
+    };
+    Ok(Some(Wifi {
+        name: network.into(),
+        password,
+    }))
 }
 
 fn read_password_file(path: &str) -> io::Result<Password> {
@@ -670,11 +805,18 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
         return Err("`--password-file` needs `--user`.".into());
     }
     let cancellation = Cancellation::listen()?;
+    // Not a part of `command`, as the credentials.
+    let network = read_network(&arguments.command)?;
     let command = PreparedCommand::prepare(arguments.command)?;
     // Not a part of `command`: the command writes its values to the terminal.
     let credentials = match user {
         Some(user) => {
-            let password = read_password(user, arguments.password_file, new_user.is_some())?;
+            let password = read_password(
+                &format!("{user} on the device"),
+                arguments.password_file,
+                "--password-file",
+                new_user.is_some(),
+            )?;
             Some((user, password))
         }
         None => None,
@@ -690,7 +832,7 @@ pub fn execute(arguments: DeviceCommandLine<'_>) -> Result<()> {
     let mut connection = Connection::new(port, frame_limit, timeout);
     let result = open(&mut connection, arguments.port).and_then(|()| {
         prepare_session(&mut connection, &command, credentials)?;
-        let status = command.execute(&mut connection, cancellation)?;
+        let status = command.execute(&mut connection, network, cancellation)?;
         cancellation.check()?;
         connection.end()?;
         Ok(status)

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 mod installation;
+mod settings;
 
 const RECORDS: &str = "/configuration/system/packages/installed";
 
@@ -74,10 +75,10 @@ impl<T: Debug + PartialEq> Board<T> {
                     Message::Run { path, arguments } => {
                         format!("run {path} {}", arguments.replace('\0', " "))
                     }
-                    Message::WriteBegin { path, size, mode } => {
-                        assert_eq!(mode, None);
-                        format!("write {path} {size}")
-                    }
+                    Message::WriteBegin { path, size, mode } => match mode {
+                        Some(mode) => format!("write {path} {size} {mode:o}"),
+                        None => format!("write {path} {size}"),
+                    },
                     Message::WriteData { data } => {
                         self.data = data.to_vec();
                         "data".to_owned()
@@ -128,13 +129,19 @@ impl<T: Debug + PartialEq> Board<T> {
         }
     }
 
+    #[track_caller]
     fn answer_file(&mut self, name: &str, content: &str) {
-        self.expect(&format!("statistics {RECORDS}/{name}"));
+        self.answer_path(&format!("{RECORDS}/{name}"), content);
+    }
+
+    #[track_caller]
+    fn answer_path(&mut self, path: &str, content: &str) {
+        self.expect(&format!("statistics {path}"));
         self.answer(&[Message::FileStatistics {
             kind: EntryKind::File,
             size: content.len() as u64,
         }]);
-        self.expect(&format!("read {RECORDS}/{name}"));
+        self.expect(&format!("read {path}"));
         self.answer(&[
             Message::Data {
                 data: content.as_bytes(),

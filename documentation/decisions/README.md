@@ -18,3 +18,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0012 | Give a web page the host session as a WebAssembly module | Accepted | 2026-12-28 |
 | 0013 | Write each management operation as one future without an executor | Accepted | 2026-12-29 |
 | 0014 | Install an application from the host with one procedure and a private directory | Accepted | 2026-12-29 |
+| 0015 | Change the settings of a device through their files | Accepted | 2026-12-29 |

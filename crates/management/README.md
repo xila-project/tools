@@ -1,6 +1,6 @@
 # xila-tools-management
 
-Management of the applications of a Xila device over a session of
+Management of the applications and the settings of a Xila device over a session of
 [`xila-tools-console`](../console/README.md). `xila device` uses this crate.
 
 The crate has no input, output, clock or thread. It compiles for
@@ -16,6 +16,10 @@ Each function returns a `Procedure`, a sequence of requests on one session:
 | `install` | Installs an archive with the files of its registry, or updates the application |
 | `remove` | Removes an application. The data of the users stays. The result is the text of the device |
 | `recover` | Ends an interrupted installation, update or removal. The result is the text of the device |
+| `settings` | The time zone, the time servers and the host name |
+| `change_settings` | Changes some of these settings |
+| `set_wifi` | Saves the Wi-Fi network |
+| `restart` | Restarts the device. The session is over then. Open it again to check the restart |
 
 The caller operates the session as for one request, and does these steps:
 
@@ -67,6 +71,25 @@ The device cannot update an application that comes from a local archive or from 
 repository, or that has a damaged record. The procedure then gives an error before it sends
 a file. For a local archive and a damaged record, remove the application first.
 
+## Settings
+
+Each setting has its own JSON file on the device. A change keeps the fields that the crate
+does not know, and writes nothing when the device has the value. It replaces the complete
+file when the service of the device refuses it, for example for a field with another type.
+The device replaces a file completely or not at all. Before a write, the crate removes the
+file that an interrupted write left. Do not change the same setting in two sessions at the
+same time.
+
+The services of the device read their files at the start only, so call `restart` after the
+last change. The crate has the rules of these services and refuses a value before the first
+request, because a service that refuses its file only writes a line to the log.
+
+`TimeZone::from_name` finds the rule of a time zone. Its table has about 14 KB in a
+WebAssembly module, or 7 KB compressed.
+
+No function reads the Wi-Fi network, because its file has the password. The crate and the
+session overwrite the memory of the password after its use.
+
 ## Errors
 
 `Error::Package` has the reason of the command `package` of the device. The crate reads
@@ -95,6 +118,11 @@ console. Read `applications` again after a change.
   does not fit in a frame.
 - When the connection is lost, the files stay in `/data/system/installation`. The next
   `install` or `recover` removes them.
+- `change_settings` does not remove a setting, and does not start a host name service that
+  the device has off.
+- `set_wifi` accepts a network without a password or with WPA2. The device tries the
+  network after the restart, so an incorrect password gives no error. Only the Wi-Fi
+  driver of the Espressif boards uses the network.
 - `Application::origin` is `None` when the device cannot read the record, when the record
   is larger than 8 KiB, or when it has another format, for example on a newer device.
 

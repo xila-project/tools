@@ -269,6 +269,10 @@ impl Connection {
     }
 
     pub(super) fn end(&mut self) -> Result<(), Failure> {
+        // `restart` ends the session.
+        if self.session.status().is_none() {
+            return Ok(());
+        }
         self.session.end()?;
         match self.answer() {
             Err(Failure::Session(Error::Closed)) => Ok(()),

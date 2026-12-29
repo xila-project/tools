@@ -1,7 +1,7 @@
 use alloc::{borrow::ToOwned, collections::BTreeSet, format, string::String, vec, vec::Vec};
 use core::time::Duration;
 
-use console::{Answer, EntryKind, FailureCode};
+use console::{Answer, EntryKind};
 use package_manifest::{
     Origin, RegistryEntry, decode_registry_entry, registry::valid_key_identifier,
 };
@@ -21,7 +21,7 @@ const ARCHIVE: &str = "/data/system/installation/archive.xpk";
 /// Name of a file that the device did not receive completely. The request `Remove`
 /// refuses it.
 const PARTIAL: &str = ".transfer";
-const SHELL: &str = "command_line_shell";
+pub(crate) const SHELL: &str = "command_line_shell";
 const SHELL_SILENCE: Duration = Duration::from_secs(30);
 /// Longest time without output of an installation. The device checks the complete archive
 /// and writes nothing then.
@@ -207,22 +207,7 @@ async fn send(requests: &Requests, installation: Installation) -> Result<(), Err
     for (path, content) in files {
         requests.set_step(Step::Send { sent, total });
         sent += content.len() as u64;
-        match requests
-            .request(move |session| session.write(&path, content, None))
-            .await
-        {
-            Ok(Answer::Done) => {}
-            Err(console::Error::Refused {
-                code: FailureCode::Failed,
-                text,
-            }) => {
-                return Err(Error::NotStored(Report {
-                    text,
-                    is_complete: true,
-                }));
-            }
-            answer => return Err(unexpected(answer)),
-        }
+        requests.write(path, move || content, None).await?;
     }
     Ok(())
 }
@@ -268,8 +253,8 @@ pub(crate) async fn clear(requests: &Requests) -> Result<(), Error> {
             }
             if entry.statistics.kind == EntryKind::Directory {
                 directories.push(path);
-            } else if path.ends_with(PARTIAL) {
-                shell(requests, format!("rm {path}")).await?;
+            } else if let Some(path) = path.strip_suffix(PARTIAL) {
+                remove_partial(requests, path).await?;
             } else {
                 remove(requests, path).await?;
             }
@@ -279,6 +264,20 @@ pub(crate) async fn clear(requests: &Requests) -> Result<(), Error> {
         remove(requests, directory).await?;
     }
     Ok(())
+}
+
+/// Remove the file that an interrupted transfer to `path` left.
+pub(crate) async fn remove_partial(requests: &Requests, path: &str) -> Result<(), Error> {
+    let partial = format!("{path}{PARTIAL}");
+    let command = format!("rm {partial}");
+    match requests
+        .request(move |session| session.statistics(&partial))
+        .await
+    {
+        Ok(Answer::Statistics(_)) => shell(requests, command).await,
+        Err(error) if is_not_found(&error) => Ok(()),
+        answer => Err(unexpected(answer)),
+    }
 }
 
 /// Remove a file or an empty directory. Another session can remove it first.

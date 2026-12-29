@@ -727,6 +727,18 @@ fn each_error_has_a_text_for_a_person() {
         (Error::NotStored(empty()), "remove an application."),
         (Error::Incomplete(empty()), "is not complete."),
         (Error::OtherArchive, "Try again."),
+        (Error::NotRestarted(report("Text")), "The device says: Text"),
+        (Error::InvalidSetting(Setting::TimeZone), "is not valid."),
+        (
+            Error::InvalidSetting(Setting::TimeServers),
+            "at most 253 characters.",
+        ),
+        (Error::InvalidSetting(Setting::HostName), "at each end."),
+        (Error::InvalidSetting(Setting::WifiName), "no line break."),
+        (
+            Error::InvalidSetting(Setting::WifiPassword),
+            "64 hexadecimal digits.",
+        ),
         (package(4, empty()), "Get the registry files again."),
         (package(6, empty()), "or update the firmware."),
         (package(1, missing), "(The text is missing.)"),

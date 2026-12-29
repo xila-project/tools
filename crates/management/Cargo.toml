@@ -5,13 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Management of the applications of a Xila device over a console session"
+description = "Management of the applications and the settings of a Xila device over a console session"
 
 [lints]
 workspace = true
 
 [dependencies]
 console = { package = "xila-tools-console", path = "../console" }
+miniserde = { version = "0.1", default-features = false }
 package_manifest.workspace = true
 sha2 = "0.11"
 time_zone.workspace = true
