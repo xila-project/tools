@@ -970,6 +970,167 @@ fn a_program_that_does_not_exist_stops_the_command() {
     });
 }
 
+#[test]
+fn the_applications_are_listed_and_removed() {
+    const RECORDS: &str = "/configuration/system/packages/installed";
+    let digest = "a".repeat(64);
+    let record = format!(
+        r#"{{"format_version":3,"name":"org.example.clock","version":"1.2.0","archive_sha256":"{digest}"}}"#
+    );
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        let record = &record;
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::List { path: RECORDS });
+            for name in ["org.example.clock.json", "org.example.damaged.json"] {
+                responder.send(Message::Entry {
+                    kind: EntryKind::File,
+                    size: 1,
+                    name,
+                });
+            }
+            responder.send(Message::Done);
+            for (name, content) in [("clock", record.as_bytes()), ("damaged", b"{")] {
+                let path = &format!("{RECORDS}/org.example.{name}.json");
+                responder.expect(Message::Statistics { path });
+                responder.send(Message::FileStatistics {
+                    kind: EntryKind::File,
+                    size: content.len() as u64,
+                });
+                responder.expect(Message::Read { path });
+                responder.send(Message::Data { data: content });
+                responder.send(Message::DataEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: Sha256::digest(content).into(),
+                });
+            }
+            responder.end();
+
+            for (arguments, status) in [
+                ("remove\0org.example.clock", 0),
+                ("remove\0org.example.clock", 3),
+                ("recover", 0),
+            ] {
+                responder.greet();
+                responder.expect(Message::Run {
+                    path: "package",
+                    arguments,
+                });
+                responder.send(Message::Done);
+                responder.send(Message::Data {
+                    data: b"First\n\x1b[2JLast\x07\n",
+                });
+                responder.send(Message::Exited {
+                    status,
+                    output_size: 16,
+                });
+                if status == 0 {
+                    responder.end();
+                } else {
+                    responder.interrupt();
+                }
+            }
+            responder.greet();
+            responder.interrupt();
+
+            responder.greet();
+            responder.expect(Message::List { path: RECORDS });
+            responder.send(Message::Done);
+            responder.end();
+
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "package",
+                arguments: "recover",
+            });
+            responder.send(Message::Done);
+            // The device restarts, and another person starts a session.
+            responder.send_numbered(NO_REQUEST, welcome(SessionState::Privileged));
+        });
+        let output = successful(device(&port, &["applications"]));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "org.example.clock\t1.2.0\t-\t{digest}\norg.example.damaged\tunknown\tunknown\tunknown\n"
+            )
+        );
+        let remove = ["remove-application", "org.example.clock"];
+        let shown = |output: Output| String::from_utf8(output.stderr).unwrap();
+        // The other control characters could change what the terminal shows.
+        let text = "First\n\\u{1b}[2JLast\\u{7}";
+        assert!(shown(successful(device(&port, &remove))).contains(text));
+        failed(
+            device(&port, &remove),
+            &format!(
+                "Another package operation did not end. Try again. The device says: {text}\nIf this occurs again, use `recover-applications`."
+            ),
+        );
+        assert!(shown(successful(device(&port, &["recover-applications"]))).contains(text));
+        failed(
+            device(&port, &["remove-application", "--", "--all"]),
+            "The name of a package",
+        );
+        assert!(
+            shown(successful(device(&port, &["applications"])))
+                .contains("No application is installed.")
+        );
+        failed(
+            device(&port, &["recover-applications"]),
+            "The operation can be complete, partial or not started. Use `applications` to see the result",
+        );
+    });
+}
+
+#[test]
+fn a_change_can_end_without_a_text_and_without_a_result() {
+    let (mut responder, terminal, port) = pseudo_terminal();
+    // The command must not keep this end of the terminal open.
+    // SAFETY: the descriptor is open.
+    let result = unsafe {
+        libc::fcntl(
+            responder.port.get_ref().as_raw_fd(),
+            libc::F_SETFD,
+            libc::FD_CLOEXEC,
+        )
+    };
+    assert_eq!(result, 0);
+    let recover = Message::Run {
+        path: "package",
+        arguments: "recover",
+    };
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(recover);
+            responder.send(Message::Done);
+            responder.text(b"A line of the log\r\n");
+            responder.send(Message::Exited {
+                status: 0,
+                output_size: 0,
+            });
+            responder.end();
+
+            responder.greet();
+            responder.expect(recover);
+            responder.send(Message::Done);
+            // The person removes the cable.
+            drop((responder, terminal));
+        });
+        let output = successful(device(&port, &["recover-applications"]));
+        let shown = String::from_utf8(output.stderr).unwrap();
+        assert!(shown.contains("A line of the log"), "{shown}");
+        assert!(
+            shown.contains("No operation on the applications is interrupted now."),
+            "{shown}"
+        );
+        failed(
+            device(&port, &["recover-applications"]),
+            " The operation can be complete, partial or not started. Use `applications`",
+        );
+    });
+}
+
 /// The program ended well, and a file with its output has a gap.
 #[test]
 fn an_output_with_a_gap_is_an_error() {

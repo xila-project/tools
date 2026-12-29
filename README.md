@@ -192,6 +192,22 @@ xila device --port "$PORT" remove /temporary/example.txt
 xila device --port "$PORT" run package -- list
 ```
 
+Manage the applications of the board. A change needs a session with all rights:
+
+```sh
+xila device --port "$PORT" --user alice applications
+xila device --port "$PORT" --user alice remove-application dev.xila.clock
+xila device --port "$PORT" --user alice recover-applications
+```
+
+`applications` shows one line for each application: the name of the package, the
+version, the repository and the SHA-256 of the archive. `remove-application` keeps the
+data of the users. `recover-applications` ends an operation that a loss of power
+interrupted. Each other change does this first. These two commands run `package` on the
+board, so the firmware must have it. When the connection ends during a change, the change
+can be complete, partial or not started: use `applications`, then
+`recover-applications`.
+
 `push` gives a new device file the read, write and execute bits of the local
 file. An existing device file keeps its bits, so a pulled program stays
 executable when you push it back. Use `--mode` to set other bits, also on an
@@ -276,6 +292,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
 | `xila-tools-browser` (`crates/browser`) | WebAssembly module of the host sessions for a web page |
+| `xila-tools-management` (`crates/management`) | List and remove the applications of a device over a host session |
 | `xila-tools-crash` (`crates/crash`) | Verify and symbolize XCR1 crash reports with a matching ELF file |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 

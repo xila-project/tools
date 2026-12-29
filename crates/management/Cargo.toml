@@ -1,0 +1,22 @@
+[package]
+name = "xila-tools-management"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Management of the applications of a Xila device over a console session"
+
+[lints]
+workspace = true
+
+[dependencies]
+console = { package = "xila-tools-console", path = "../console" }
+package_manifest.workspace = true
+
+[dev-dependencies]
+console_protocol.workspace = true
+sha2 = "0.11"
+
+[lib]
+name = "xila_tools_management"

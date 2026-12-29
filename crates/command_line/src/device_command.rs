@@ -7,13 +7,14 @@ use std::{
 
 use console::{Answer, EntryKind, FrameLimit, Identity, Password, SessionState, Status};
 use getargs_derive::{GetArgs, Subcommand};
+use management::Report;
 
 use crate::Result;
 
 mod connection;
 mod directory;
 mod transport;
-use connection::{Connection, Failure};
+use connection::{Connection, Failure, Printable};
 use directory::DirectoryContent;
 use transport::{Cancellation, Port};
 
@@ -30,6 +31,8 @@ pub struct DeviceCommandLine<'a> {
     #[arg(long, value_name = "RATE", default_value_t = console::BAUD_RATE)]
     baud_rate: u32,
     /// Device idle timeout in seconds.
+    ///
+    /// A change of the applications has a fixed limit of 120 seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     timeout: u16,
     /// Allow full frames on a pseudo terminal.
@@ -116,6 +119,22 @@ pub enum DeviceCommand<'a> {
         #[arg(value_name = "REMOTE")]
         remote: &'a str,
     },
+    /// List the installed applications.
+    ///
+    /// Each line has the name, the version, the repository and the SHA-256 of the
+    /// archive. The values are `unknown` when the record of the application is damaged
+    /// or has another format. The repository of a local archive is `-`.
+    Applications,
+    /// Remove an installed application. The data of its users stays.
+    RemoveApplication {
+        /// Name of the package, for example `dev.xila.clock`.
+        #[arg(value_name = "NAME")]
+        name: &'a str,
+    },
+    /// End an interrupted installation, update or removal of an application.
+    ///
+    /// Each other change of the applications does this first.
+    RecoverApplications,
     /// Run an executable and display its output.
     ///
     /// The commands of the shell, for example `cat`, are not executables.
@@ -197,6 +216,9 @@ enum PreparedCommand<'a> {
     List(&'a str),
     Metadata(&'a str),
     Remove(&'a str),
+    Applications,
+    RemoveApplication(&'a str),
+    RecoverApplications,
     Run(&'a str, Vec<&'a str>),
 }
 
@@ -240,6 +262,9 @@ impl<'a> PreparedCommand<'a> {
             DeviceCommand::List { remote } => Self::List(remote),
             DeviceCommand::Metadata { remote } => Self::Metadata(remote),
             DeviceCommand::Remove { remote } => Self::Remove(remote),
+            DeviceCommand::Applications => Self::Applications,
+            DeviceCommand::RemoveApplication { name } => Self::RemoveApplication(name),
+            DeviceCommand::RecoverApplications => Self::RecoverApplications,
             DeviceCommand::Run {
                 executable,
                 arguments,
@@ -334,6 +359,38 @@ impl<'a> PreparedCommand<'a> {
                 connection.session.remove(remote)?;
                 connection.answer()?;
             }
+            Self::Applications => {
+                let applications = connection.perform(management::applications())?;
+                if applications.is_empty() {
+                    eprintln!("No application is installed.");
+                }
+                for application in applications {
+                    let (version, repository, digest) = match &application.origin {
+                        Some(origin) => (
+                            &*origin.version,
+                            origin.repository.as_deref().unwrap_or("-"),
+                            &*origin.archive_sha256,
+                        ),
+                        None => ("unknown", "unknown", "unknown"),
+                    };
+                    writeln!(
+                        output,
+                        "{}\t{version}\t{repository}\t{digest}",
+                        application.name
+                    )?;
+                }
+            }
+            Self::RemoveApplication(name) => {
+                let report = connection.change(management::remove(name))?;
+                show(report, &format!("Removed {name}."));
+            }
+            Self::RecoverApplications => {
+                let report = connection.change(management::recover())?;
+                show(
+                    report,
+                    "No operation on the applications is interrupted now.",
+                );
+            }
             Self::Run(executable, arguments) => {
                 let (status, is_complete) = connection.run(executable, &arguments, &mut output)?;
                 if !is_complete {
@@ -347,6 +404,15 @@ impl<'a> PreparedCommand<'a> {
             }
         }
         Ok(0)
+    }
+}
+
+/// Show the text of a change that succeeded, or `other` when the device wrote nothing.
+fn show(report: Report, other: &str) {
+    if report.text.is_empty() && report.is_complete {
+        eprintln!("{other}");
+    } else {
+        eprintln!("{}", Printable(report));
     }
 }
 
