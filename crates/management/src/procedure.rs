@@ -45,6 +45,19 @@ impl<T> Procedure<T> {
         }
     }
 
+    /// Convert the result. The requests stay the same.
+    pub fn map<U>(self, convert: impl FnOnce(T) -> U + 'static) -> Procedure<U>
+    where
+        T: 'static,
+    {
+        Procedure {
+            sequence: self.sequence.map(|sequence| -> Sequence<U> {
+                Box::pin(async move { sequence.await.map(convert) })
+            }),
+            requests: self.requests,
+        }
+    }
+
     /// Start the first request. [`Some`] is the end of the procedure.
     pub fn start(&mut self, session: &mut Session) -> Option<Result<T, Error>> {
         let mut context = Context::from_waker(Waker::noop());

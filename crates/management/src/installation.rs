@@ -1,5 +1,5 @@
-use alloc::{borrow::ToOwned, collections::BTreeSet, format, string::String, vec, vec::Vec};
-use core::time::Duration;
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+use core::{ops::RangeInclusive, time::Duration};
 
 use console::{Answer, EntryKind};
 use package_manifest::{
@@ -26,6 +26,9 @@ const SHELL_SILENCE: Duration = Duration::from_secs(30);
 /// Longest time without output of an installation. The device checks the complete archive
 /// and writes nothing then.
 const INSTALLATION_SILENCE: Duration = Duration::from_secs(600);
+
+/// The device has four digits for the year. A clock that lost its time is before 2026.
+const TIMES: RangeInclusive<i64> = 1_767_225_600..=253_402_300_799;
 
 /// The files and the choices for [`install`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub fn install(mut installation: Installation) -> Procedure<Installed> {
             && !valid_key_identifier(name)
         {
             return Err(Error::InvalidRepository(name.clone()));
+        }
+        if !TIMES.contains(&installation.time) {
+            return Err(Error::InvalidTime);
         }
         let entry = select_files(&mut installation)?;
         let present = application(&requests, &entry.name).await?;
@@ -190,14 +196,15 @@ async fn send(requests: &Requests, installation: Installation) -> Result<(), Err
 
     clear(requests).await?;
     // Each directory comes after its parent.
-    let directories: BTreeSet<_> = files
-        .iter()
-        .flat_map(|(path, _)| {
-            path.match_indices('/')
-                .map(|(end, _)| &path[..end])
-                .filter(|directory| directory.starts_with(DIRECTORY))
-        })
-        .collect();
+    let mut directories = Vec::new();
+    for (path, _) in &files {
+        for (end, _) in path.match_indices('/') {
+            let directory = &path[..end];
+            if directory.starts_with(DIRECTORY) && !directories.contains(&directory) {
+                directories.push(directory);
+            }
+        }
+    }
     for directory in directories {
         shell(requests, format!("mkdir {directory}")).await?;
     }

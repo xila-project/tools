@@ -236,6 +236,16 @@ fn a_value_that_the_device_has_is_not_written() {
 
     let mut board = Board::new(change_settings(Settings::default()));
     board.expect_result(Ok(false));
+
+    // One changed setting is sufficient for a restart.
+    let mut board = Board::new(change_settings(Settings {
+        time_servers: time_servers(&["a"]).time_servers,
+        ..host_name("kitchen")
+    }));
+    board.answer_missing(TIME_SERVERS);
+    board.expect_write(TIME_SERVERS, "644", r#"{"servers":["a"]}"#);
+    board.answer_path(HOST_NAME, r#"{"host_name":"kitchen"}"#);
+    board.expect_result(Ok(true));
 }
 
 /// The service would refuse the complete file.
@@ -389,6 +399,8 @@ fn a_restart_ends_the_session() {
     };
     let mut board = start();
     board.answer(&exit(0));
+    assert_eq!(board.session.status(), None);
+    assert_eq!(board.session.output(), [console_protocol::INTERRUPT]);
     board.expect_result(Ok(()));
 
     let mut board = start();

@@ -474,11 +474,21 @@ impl Session {
         Some(self.sent.max(self.heard).max(self.damaged)? + REPEAT_INTERVAL)
     }
 
-    fn request(&mut self, operation: Operation) -> Result<(), Error> {
+    /// Whether a request for a file or a program can start now.
+    pub fn check_ready(&self) -> Result<(), Error> {
+        let path = String::new();
+        self.check_request(&Operation::Statistics { path })
+    }
+
+    fn check_request(&self, operation: &Operation) -> Result<(), Error> {
         if self.next.is_some() || !matches!(self.operation, None | Some(Operation::KeepOpen)) {
             return Err(Error::Busy);
         }
-        self.check(&operation)?;
+        self.check(operation)
+    }
+
+    fn request(&mut self, operation: Operation) -> Result<(), Error> {
+        self.check_request(&operation)?;
         if self.operation.is_some() {
             self.next = Some(operation);
         } else {

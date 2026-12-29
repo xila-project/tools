@@ -1454,25 +1454,34 @@ fn the_settings_are_shown_and_changed() {
     });
 }
 
-/// The firmware makes the USB port of some boards.
+/// The firmware makes the USB port of some boards. A board can confirm the restart first.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_restart_can_remove_the_port() {
-    let (mut responder, _terminal, port) = pseudo_terminal();
-    let controller = responder.port.get_ref().as_raw_fd();
-    // SAFETY: the descriptor is open. The command must not keep it open.
-    let result = unsafe { libc::fcntl(controller, libc::F_SETFD, libc::FD_CLOEXEC) };
-    assert_eq!(result, 0);
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            responder.greet();
-            assert_eq!(responder.receive_run(), "command_line_shell -c reboot");
-            responder.send(Message::Done);
+    for delay in [None, Some(0), Some(30)] {
+        let (mut responder, _terminal, port) = pseudo_terminal();
+        let controller = responder.port.get_ref().as_raw_fd();
+        // SAFETY: the descriptor is open. The command must not keep it open.
+        let result = unsafe { libc::fcntl(controller, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(result, 0);
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                responder.greet();
+                assert_eq!(responder.receive_run(), "command_line_shell -c reboot");
+                responder.send(Message::Done);
+                if let Some(delay) = delay {
+                    responder.send(Message::Exited {
+                        status: 0,
+                        output_size: 0,
+                    });
+                    thread::sleep(Duration::from_millis(delay));
+                }
+            });
+            let output = successful(device(&port, &["restart"]));
+            let shown = String::from_utf8(output.stderr).unwrap();
+            assert!(shown.contains("did not refuse the restart"), "{shown}");
         });
-        let output = successful(device(&port, &["restart"]));
-        let shown = String::from_utf8(output.stderr).unwrap();
-        assert!(shown.contains("did not refuse the restart"), "{shown}");
-    });
+    }
 }
 
 /// The program ended well, and a file with its output has a gap.

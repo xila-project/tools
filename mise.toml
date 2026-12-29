@@ -77,7 +77,7 @@ depends = ["build:browser"]
 tools.node = "{{ vars.node_version }}"
 tools."npm:typescript" = "{{ vars.typescript_version }}"
 run = [
-  "node --test crates/browser/tests/session.test.mjs",
+  "node --test crates/browser/tests/*.test.mjs",
   "tsc --noEmit --strict --exactOptionalPropertyTypes --target es2024 --lib esnext,dom --module esnext --moduleResolution bundler crates/browser/tests/page.ts",
 ]
 

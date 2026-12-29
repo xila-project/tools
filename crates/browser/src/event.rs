@@ -41,19 +41,31 @@ impl Request {
 /// An object with each field that has a value.
 pub fn object(fields: &[(&str, JsValue)]) -> JsValue {
     let object = Object::new();
+    set_fields(&object, fields);
+    object.into()
+}
+
+fn set_fields(object: &Object, fields: &[(&str, JsValue)]) {
     for (name, value) in fields {
         if !value.is_undefined() {
             // A new object accepts each field.
-            let _ = Reflect::set(&object, &(*name).into(), value);
+            let _ = Reflect::set(object, &(*name).into(), value);
         }
     }
-    object.into()
+}
+
+pub fn completed(result: JsValue) -> JsValue {
+    object(&[("type", "completed".into()), ("result", result)])
+}
+
+pub fn failed(error: JsValue) -> JsValue {
+    object(&[("type", "failed".into()), ("error", error)])
 }
 
 pub fn convert(event: Event, request: Request) -> JsValue {
     let (kind, name, value) = match event {
-        Event::Completed(answer) => ("completed", "result", convert_answer(answer, request)),
-        Event::Failed(reason) => ("failed", "error", error(&reason)),
+        Event::Completed(answer) => return completed(convert_answer(answer, request)),
+        Event::Failed(reason) => return failed(error(&reason)),
         Event::Progress(bytes) => ("progress", "bytes", number(bytes)),
         Event::Status(status) => ("status", "status", convert_status(status)),
         Event::Output(output) => ("output", "output", bytes(&output)),
@@ -96,8 +108,12 @@ pub fn error(error: &Error) -> JsValue {
         Error::Refused { text, .. } => text.clone(),
         error => error.to_string(),
     };
-    let error = js_sys::Error::new(&message);
-    let _ = Reflect::set(&error, &"code".into(), &code.into());
+    new_error(code, &message, JsValue::UNDEFINED)
+}
+
+pub fn new_error(code: &str, message: &str, report: JsValue) -> JsValue {
+    let error = js_sys::Error::new(message);
+    set_fields(&error, &[("code", code.into()), ("report", report)]);
     error.into()
 }
 
@@ -183,7 +199,7 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 /// A `number` and not a `bigint`: it is exact for each size below 8 PiB.
-fn number(value: u64) -> JsValue {
+pub fn number(value: u64) -> JsValue {
     (value as f64).into()
 }
 
