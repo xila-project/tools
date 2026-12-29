@@ -149,10 +149,14 @@ impl Connection {
         output: &mut dyn Write,
     ) -> Result<(i32, bool), Failure> {
         self.session.run(path, arguments, Some(self.silence))?;
-        let answer = self.receive(|event| match event {
-            Event::Output(bytes) => output.write_all(&bytes).and_then(|()| output.flush()),
-            Event::Text(bytes) => io::stderr().write_all(&bytes),
-            _ => Ok(()),
+        let answer = self.receive(|event| {
+            if let Event::Output(bytes) = event {
+                output.write_all(&bytes)?;
+                output.flush()?;
+            } else if let Event::Text(bytes) = event {
+                io::stderr().write_all(&bytes)?;
+            }
+            Ok(())
         });
         match answer {
             Ok(Answer::Exited {
