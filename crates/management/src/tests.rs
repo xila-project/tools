@@ -28,6 +28,12 @@ struct Board<T> {
 
 impl<T: Debug + PartialEq> Board<T> {
     fn new(procedure: Procedure<T>) -> Self {
+        let mut board = Self::open(procedure);
+        board.result = board.procedure.start(&mut board.session);
+        board
+    }
+
+    fn open(procedure: Procedure<T>) -> Self {
         let mut session = Session::new(Options::default());
         session.open().unwrap();
         let mut board = Self {
@@ -38,20 +44,11 @@ impl<T: Debug + PartialEq> Board<T> {
             data: Vec::new(),
         };
         board.request();
-        board.receive(&Message::Welcome {
-            version: VERSION,
-            state: SessionState::Privileged,
-            maximum_data: MAXIMUM_DATA as u16,
-            services: Services {
-                file_transfer: true,
-                debugging: false,
-            },
-        });
+        board.receive(&welcome(SessionState::Privileged, true));
         assert!(matches!(
             board.session.next_event(),
             Some(Event::Completed(_))
         ));
-        board.result = board.procedure.start(&mut board.session);
         board
     }
 
@@ -173,6 +170,18 @@ impl<T: Debug + PartialEq> Board<T> {
         let answer = Err(console::Error::Closed);
         assert_eq!(self.procedure.answer(&mut self.session, answer), None);
         assert_eq!(self.procedure.start(&mut self.session), None);
+    }
+}
+
+fn welcome(state: SessionState, file_transfer: bool) -> Message<'static> {
+    Message::Welcome {
+        version: VERSION,
+        state,
+        maximum_data: MAXIMUM_DATA as u16,
+        services: Services {
+            file_transfer,
+            debugging: false,
+        },
     }
 }
 
@@ -401,6 +410,48 @@ fn a_change_without_a_result_is_not_a_refusal() {
     board.answer(&[failure(FailureCode::Failed)]);
     board.expect_no_files();
     board.expect_result(Err(refused(FailureCode::Failed)));
+}
+
+/// After a pause, the first request waits for the answer that shows the status.
+#[track_caller]
+fn assert_status_first<T: Debug + PartialEq>(procedure: impl Fn() -> Procedure<T>) {
+    for (state, file_transfer, error) in [
+        (
+            SessionState::SignInRequired,
+            true,
+            Some(console::Error::NotPermitted),
+        ),
+        (
+            SessionState::Privileged,
+            false,
+            Some(console::Error::Unsupported),
+        ),
+        (SessionState::Privileged, true, None),
+    ] {
+        let mut board = Board::open(procedure());
+        board.session.advance(Duration::from_secs(3));
+        board.result = board.procedure.start(&mut board.session);
+        // The greeting has no path.
+        board.expect("");
+        board.expect("nothing");
+        board.answer(&[welcome(state, file_transfer)]);
+        match error {
+            Some(error) => board.expect_result(Err(Error::Session(error))),
+            None => assert!(board.request().contains(' ')),
+        }
+    }
+}
+
+#[test]
+fn an_operation_that_was_not_sent_is_not_permitted() {
+    assert_status_first(applications);
+    assert_status_first(|| remove("org.example.clock"));
+    assert_status_first(recover);
+    assert_status_first(installation::procedure);
+    assert_status_first(crate::settings);
+    assert_status_first(|| change_settings(settings::host_name("kitchen")));
+    assert_status_first(|| set_wifi(settings::wifi("Open", None)));
+    assert_status_first(restart);
 }
 
 #[test]

@@ -254,6 +254,10 @@ fn installation() -> Installation {
     }
 }
 
+pub(super) fn procedure() -> Procedure<Installed> {
+    install(installation())
+}
+
 fn device(status: i32, text: &'static str, is_written: bool) -> Device {
     Device {
         package: (status, text, is_written),

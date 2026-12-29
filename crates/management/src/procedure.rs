@@ -181,8 +181,13 @@ impl Requests {
                 is_output_complete,
             }) => Ok((status, self.report(is_output_complete))),
             Err(error) if is_not_found(&error) => Err(Error::NotSupported(program)),
-            // The device did not start the program.
-            Err(error @ console::Error::Refused { .. }) => Err(error.into()),
+            // The device did not start the program, or the session did not send the
+            // request: it can wait for an answer that changes the status.
+            Err(
+                error @ (console::Error::Refused { .. }
+                | console::Error::NotPermitted
+                | console::Error::Unsupported),
+            ) => Err(error.into()),
             Err(error) if !self.0.is_sent.get() => Err(error.into()),
             answer => Err(Error::NoResult(
                 answer.err().unwrap_or(console::Error::Protocol),
