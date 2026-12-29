@@ -205,6 +205,7 @@ fn a_session_describes_the_board_and_signs_in() {
         (property::FLASH_LAYOUT, "sha256:00"),
         (property::LOCALE, "fr"),
         (property::STORAGE_FORMAT, "1"),
+        (property::USER_NAME, "root"),
         (property::STORAGE_SIZE, "4096"),
         (property::STORAGE_FREE, "1024"),
         (200, "of a newer board"),
@@ -212,7 +213,7 @@ fn a_session_describes_the_board_and_signs_in() {
         board.answer(Message::Property { identifier, value });
     }
     board.answer(Message::Done);
-    board.expect_answer(Answer::Identity(Identity {
+    board.expect_answer(Answer::Identity(Box::new(Identity {
         board: Some("test-board".into()),
         version: Some("0.1.0".into()),
         commit: Some("0123abc".into()),
@@ -221,9 +222,10 @@ fn a_session_describes_the_board_and_signs_in() {
         flash_layout: Some("sha256:00".into()),
         locale: Some("fr".into()),
         storage_format: Some(1),
+        user_name: Some("root".into()),
         storage_size: Some(4096),
         storage_free: Some(1024),
-    }));
+    })));
 
     // An unknown number is not a number of a format.
     for value in ["", "one", "65536"] {
@@ -232,7 +234,7 @@ fn a_session_describes_the_board_and_signs_in() {
         let identifier = property::STORAGE_FORMAT;
         board.answer(Message::Property { identifier, value });
         board.answer(Message::Done);
-        board.expect_answer(Answer::Identity(Identity::default()));
+        board.expect_answer(Answer::Identity(Box::default()));
     }
 
     let password = password(20);
@@ -291,6 +293,21 @@ fn the_first_account_needs_a_board_without_accounts() {
     });
     board.answer(welcome(SessionState::Privileged));
     board.expect_status(SessionState::Privileged);
+
+    // The board could not read these passwords at its login prompt.
+    let mut board = Board::open(SessionState::AccountRequired);
+    for refused in [
+        String::new(),
+        format!("~XC{password}"),
+        format!("{password}\t"),
+        password.repeat(33),
+    ] {
+        assert_eq!(
+            board.session.create_first_account("alice", refused.into()),
+            Err(Error::InvalidPassword)
+        );
+    }
+    assert_eq!(board.output(), b"");
 
     // Another person created the account before the request.
     let mut board = Board::open(SessionState::AccountRequired);
@@ -604,10 +621,10 @@ fn a_damaged_description_is_read_again_from_its_start() {
     board.expect(Message::Describe);
     board.answer(property(property::BOARD, "test-board"));
     board.answer(Message::Done);
-    board.expect_answer(Answer::Identity(Identity {
+    board.expect_answer(Answer::Identity(Box::new(Identity {
         board: Some("test-board".into()),
         ..Identity::default()
-    }));
+    })));
 }
 
 #[test]
@@ -1149,6 +1166,10 @@ fn each_error_tells_the_person_what_to_do() {
         (
             Error::InvalidArgument,
             "A path, a mode or an argument is not valid.",
+        ),
+        (
+            Error::InvalidPassword,
+            "A new password has 1 to 256 bytes and no control character, and does not start with `~XC`.",
         ),
         (
             Error::TooLong,

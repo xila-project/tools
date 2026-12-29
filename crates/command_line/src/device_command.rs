@@ -279,7 +279,7 @@ impl<'a> PreparedCommand<'a> {
             Self::Identify => {
                 connection.session.describe()?;
                 if let Answer::Identity(identity) = connection.answer()? {
-                    write_identity(&mut output, identity, connection.session.status())?;
+                    write_identity(&mut output, *identity, connection.session.status())?;
                 }
             }
             Self::CreateFirstAccount => {}
@@ -381,6 +381,7 @@ fn write_identity(
         ),
         ("storage size", size(identity.storage_size)),
         ("storage free", size(identity.storage_free)),
+        ("user", identity.user_name),
         ("session", state),
     ] {
         if let Some(value) = value {

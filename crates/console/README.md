@@ -44,7 +44,8 @@ A device at its login prompt answers `open` with the state `SignInRequired`, or
 `AccountRequired` when it has no account. Then use `authenticate` or
 `create_first_account`. The session sends the password only directly after an
 answer of the device, because the terminal of the device does not show the input
-then. A `Password` is overwritten when it is dropped.
+then. A `Password` is overwritten when it is dropped. `create_first_account` gives the
+error `InvalidPassword` for a password that no device accepts.
 
 The device gives one answer for each refusal of a sign-in, and does not say if the
 account exists. After a refusal, the user must wait before the next attempt.
