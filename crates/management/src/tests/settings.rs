@@ -38,7 +38,7 @@ fn paris() -> TimeZone {
     }
 }
 
-fn host_name(name: &str) -> Settings {
+pub(super) fn host_name(name: &str) -> Settings {
     Settings {
         host_name: Some(name.into()),
         ..Settings::default()
@@ -299,7 +299,7 @@ fn password(length: usize, character: char) -> String {
     core::iter::repeat_n(character, length).collect()
 }
 
-fn wifi(name: &str, password: Option<String>) -> Wifi {
+pub(super) fn wifi(name: &str, password: Option<String>) -> Wifi {
     Wifi {
         name: name.into(),
         password: password.map(Into::into),
