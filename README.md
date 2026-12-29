@@ -196,6 +196,7 @@ Manage the applications of the board. A change needs a session with all rights:
 
 ```sh
 xila device --port "$PORT" --user alice applications
+xila device --port "$PORT" --user alice install-application clock.xpk --registry-files ./registry
 xila device --port "$PORT" --user alice remove-application dev.xila.clock
 xila device --port "$PORT" --user alice recover-applications
 ```
@@ -207,6 +208,21 @@ interrupted. Each other change does this first. These two commands run `package`
 board, so the firmware must have it. When the connection ends during a change, the change
 can be complete, partial or not started: use `applications`, then
 `recover-applications`.
+
+`install-application` installs an archive, or updates the application. The board needs no
+network, and checks the archive as in an installation from the registry. `./registry` has
+the files of the registry for this archive with their paths there, each with its
+signature: `root.json`, `index.json` and `packages/<name with / for each dot>/<version>.json`.
+Some updates also need files of `rotations` and `roots`: see
+[Local registry files](https://github.com/xila-project/applications/blob/main/executables/package/README.md#local-registry-files).
+`./registry` can also be a copy of the complete registry: the command sends only the files
+that can be necessary. The command replaces the time of the board with the time of the
+computer, because the index has an expiry date. Use `--repository NAME` for a new application when the board has
+more than one repository. When the package has services, the command stops: read the text
+of the board, and use `--allow-services` to accept them. An application from a local
+archive or from another repository cannot be updated: the command stops before the copy.
+Do not run two installations on one board at the same time, because they use the same
+directory there.
 
 `push` gives a new device file the read, write and execute bits of the local
 file. An existing device file keeps its bits, so a pulled program stays
@@ -292,7 +308,7 @@ stack window and ELF `.debug_frame` rules when the report already has frames.
 | `xila-tools-host-block-device` (`crates/host_block_device`) | Host file-backed block device driver, also used by Platforms for its std file drive |
 | `xila-tools-console` (`crates/console`) | Host sessions and file transfer over the Xila console protocol |
 | `xila-tools-browser` (`crates/browser`) | WebAssembly module of the host sessions for a web page |
-| `xila-tools-management` (`crates/management`) | List and remove the applications of a device over a host session |
+| `xila-tools-management` (`crates/management`) | List, install, update and remove the applications of a device over a host session |
 | `xila-tools-crash` (`crates/crash`) | Verify and symbolize XCR1 crash reports with a matching ELF file |
 | `xila-tools` (`crates/command_line`) | The `xila` executable: argument parsing only, calling the libraries |
 

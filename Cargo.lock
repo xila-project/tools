@@ -2379,6 +2379,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "xila-time-zone"
+version = "0.1.0"
+source = "git+https://github.com/xila-project/core?branch=main#d96dede9cb2b312f88c196bc93247bf088ab5091"
+
+[[package]]
 name = "xila-tools"
 version = "0.1.0"
 dependencies = [
@@ -2466,6 +2471,7 @@ dependencies = [
  "sha2",
  "xila-console-protocol",
  "xila-package-manifest",
+ "xila-time-zone",
  "xila-tools-console",
 ]
 

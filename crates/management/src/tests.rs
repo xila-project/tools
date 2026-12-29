@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod installation;
+
 const RECORDS: &str = "/configuration/system/packages/installed";
 
 /// A procedure, its session, and the board at the other end.
@@ -19,6 +21,8 @@ struct Board<T> {
     procedure: Procedure<T>,
     result: Option<Result<T, Error>>,
     number: u8,
+    /// Content of the last `WriteData`.
+    data: Vec<u8>,
 }
 
 impl<T: Debug + PartialEq> Board<T> {
@@ -30,6 +34,7 @@ impl<T: Debug + PartialEq> Board<T> {
             procedure,
             result: None,
             number: 0,
+            data: Vec::new(),
         };
         board.request();
         board.receive(&Message::Welcome {
@@ -69,6 +74,16 @@ impl<T: Debug + PartialEq> Board<T> {
                     Message::Run { path, arguments } => {
                         format!("run {path} {}", arguments.replace('\0', " "))
                     }
+                    Message::WriteBegin { path, size, mode } => {
+                        assert_eq!(mode, None);
+                        format!("write {path} {size}")
+                    }
+                    Message::WriteData { data } => {
+                        self.data = data.to_vec();
+                        "data".to_owned()
+                    }
+                    Message::WriteEnd { .. } => "end".to_owned(),
+                    Message::Remove { path } => format!("remove {path}"),
                     _ => String::new(),
                 };
             }
@@ -129,6 +144,13 @@ impl<T: Debug + PartialEq> Board<T> {
                 digest: Sha256::digest(content.as_bytes()).into(),
             },
         ]);
+    }
+
+    /// After `package recover`: no interrupted installation left files.
+    #[track_caller]
+    fn expect_no_files(&mut self) {
+        self.expect("list /data/system/installation");
+        self.answer(&[failure(FailureCode::NotFound)]);
     }
 
     #[track_caller]
@@ -310,6 +332,9 @@ fn a_change_runs_the_command_of_the_device() {
                 output_size: 9,
             },
         ]);
+        if request.ends_with("recover") {
+            board.expect_no_files();
+        }
         board.expect_result(Ok(report("Removed.")));
     }
 }
@@ -337,6 +362,7 @@ fn a_report_says_that_a_part_is_missing() {
                 output_size: 100,
             },
         ]);
+        board.expect_no_files();
         let result = match board.result.take().unwrap() {
             Ok(report) => format!("{report}"),
             Err(error) => format!("{error}"),
@@ -366,6 +392,7 @@ fn a_change_without_a_result_is_not_a_refusal() {
     let mut board = Board::new(recover());
     board.expect("run package recover");
     board.answer(&[failure(FailureCode::Failed)]);
+    board.expect_no_files();
     board.expect_result(Err(refused(FailureCode::Failed)));
 }
 
@@ -396,6 +423,7 @@ fn each_exit_status_has_its_problem() {
                 output_size: 16,
             },
         ]);
+        board.expect_no_files();
         board.expect_result(Err(Error::Package {
             problem,
             report: report("package: reason"),
@@ -419,6 +447,7 @@ fn a_program_cannot_fill_the_memory_of_the_host() {
             output_size: 10_007,
         },
     ]);
+    board.expect_no_files();
     let Some(Err(Error::Package { report, .. })) = board.result else {
         panic!("the procedure did not fail");
     };
@@ -446,7 +475,8 @@ fn a_firmware_without_the_command_is_not_supported() {
     let mut board = Board::new(recover());
     board.expect("run package recover");
     board.answer(&[failure(FailureCode::NotFound)]);
-    board.expect_result(Err(Error::NotSupported));
+    board.expect_no_files();
+    board.expect_result(Err(Error::NotSupported("package")));
 }
 
 #[test]
@@ -473,7 +503,7 @@ fn each_error_has_its_own_text() {
         Error::InvalidName,
         Error::Session(console::Error::Closed),
         Error::NoResult(console::Error::Closed),
-        Error::NotSupported,
+        Error::NotSupported("package"),
         refused(Problem::Other),
         refused(Problem::StorageFull),
         refused(Problem::Busy),

@@ -69,6 +69,25 @@ impl Responder {
         }
     }
 
+    /// The program and the arguments of the next request, with a space between them.
+    fn receive_run(&mut self) -> String {
+        let mut byte = [0];
+        loop {
+            self.port.read_exact(&mut byte).unwrap();
+            if let Some(Event::Line {
+                frame: Some(frame), ..
+            }) = self.decoder.push(byte[0])
+            {
+                let frame = frame.unwrap();
+                self.number = frame.number;
+                let Ok(Message::Run { path, arguments }) = frame.message else {
+                    panic!("{:?} does not start a program", frame.message);
+                };
+                return format!("{path} {}", arguments.replace('\0', " "));
+            }
+        }
+    }
+
     fn interrupt(&mut self) {
         let mut byte = [0];
         self.port.read_exact(&mut byte).unwrap();
@@ -643,7 +662,7 @@ fn a_timeout_after_the_shell_prompt_reports_the_missing_greeting() {
     });
 }
 
-fn cancel(child: Child, responder: &mut Responder) {
+fn cancel(child: Child, responder: &mut Responder, diagnostic: &str) {
     // SAFETY: the live child belongs to this test.
     assert_eq!(
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
@@ -652,7 +671,7 @@ fn cancel(child: Child, responder: &mut Responder) {
     responder.interrupt();
     failed(
         child.wait_with_output().unwrap(),
-        "Transfer interrupted by Control+C",
+        &format!("Transfer interrupted by Control+C.{diagnostic}"),
     );
 }
 
@@ -671,7 +690,7 @@ fn control_c_discards_an_incomplete_transfer() {
         data: b"partial file",
     });
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
-    cancel(child, &mut responder);
+    cancel(child, &mut responder, "");
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
 
     let data = [42; MAXIMUM_DATA * 2];
@@ -692,7 +711,7 @@ fn control_c_discards_an_incomplete_transfer() {
     responder.expect(Message::WriteData {
         data: &data[..MAXIMUM_DATA],
     });
-    cancel(child, &mut responder);
+    cancel(child, &mut responder, "");
 
     // The acknowledgement of the last chunk and some console text arrive late.
     // They must not disturb the next command.
@@ -1025,6 +1044,15 @@ fn the_applications_are_listed_and_removed() {
                     status,
                     output_size: 16,
                 });
+                if arguments == "recover" {
+                    responder.expect(Message::List {
+                        path: "/data/system/installation",
+                    });
+                    responder.send(Message::Failure {
+                        code: FailureCode::NotFound,
+                        text: "Text",
+                    });
+                }
                 if status == 0 {
                     responder.end();
                 } else {
@@ -1109,6 +1137,13 @@ fn a_change_can_end_without_a_text_and_without_a_result() {
                 status: 0,
                 output_size: 0,
             });
+            responder.expect(Message::List {
+                path: "/data/system/installation",
+            });
+            responder.send(Message::Failure {
+                code: FailureCode::NotFound,
+                text: "Text",
+            });
             responder.end();
 
             responder.greet();
@@ -1127,6 +1162,161 @@ fn a_change_can_end_without_a_text_and_without_a_result() {
         failed(
             device(&port, &["recover-applications"]),
             " The operation can be complete, partial or not started. Use `applications`",
+        );
+    });
+}
+
+#[test]
+fn control_c_during_a_change_tells_that_the_result_is_unknown() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    let child = device_command(&port, &["remove-application", "org.example.clock"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    responder.greet();
+    assert_eq!(responder.receive_run(), "package remove org.example.clock");
+    responder.send(Message::Done);
+    let text = " The operation can be complete, partial or not started. Use `applications`";
+    cancel(child, &mut responder, text);
+}
+
+#[test]
+fn an_application_is_installed_from_local_files() {
+    const DIRECTORY: &str = "/data/system/installation";
+    const RECORD: &str = "/configuration/system/packages/installed/org.example.clock.json";
+    let archive = b"Archive";
+    let digest: String = Sha256::digest(archive)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let entry = format!(
+        r#"{{"format_version":5,"name":"org.example.clock","version":"1.2.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"package_key":{{"generation":1,"public_key":"ed25519:WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY="}},"archive":{{"url":"https://xila.example/clock.xpk","sha256":"{digest}","size":7}}}}"#
+    );
+    let record = format!(
+        r#"{{"format_version":3,"name":"org.example.clock","version":"1.2.0","archive_sha256":"{digest}"}}"#
+    );
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let local = |path: &str| scratch.path().join(path).to_str().unwrap().to_owned();
+    fs::create_dir_all(local("registry/packages/org/example/clock")).unwrap();
+    fs::write(local("clock.xpk"), archive).unwrap();
+    fs::write(local("other.xpk"), b"Other").unwrap();
+    fs::write(local("registry/root.json"), b"Root").unwrap();
+    fs::write(local("registry/README.md"), b"Not sent").unwrap();
+    let path = "registry/packages/org/example/clock/1.2.0.json";
+    fs::write(local(path), &entry).unwrap();
+
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        let (entry, record) = (&entry, &record);
+        scope.spawn(move || {
+            let succeed = |responder: &mut Responder| {
+                responder.send(Message::Done);
+                responder.send(Message::Exited {
+                    status: 0,
+                    output_size: 0,
+                });
+            };
+            let remove = |responder: &mut Responder, path: &str| {
+                responder.expect(Message::Remove { path });
+                responder.send(Message::Done);
+            };
+            responder.greet();
+            responder.expect_missing_path(RECORD);
+            // The time comes from the clock of this computer.
+            let request = responder.receive_run();
+            let time = request
+                .strip_prefix("command_line_shell -c date --set ")
+                .unwrap();
+            assert_eq!((time.len(), &time[..2], &time[19..]), (20, "20", "Z"));
+            succeed(&mut responder);
+            responder.expect(Message::List { path: DIRECTORY });
+            responder.send(Message::Failure {
+                code: FailureCode::NotFound,
+                text: "Text",
+            });
+            let packages = format!("{DIRECTORY}/packages");
+            let organization = format!("{packages}/org");
+            let example = format!("{organization}/example");
+            let clock = format!("{example}/clock");
+            for directory in [DIRECTORY, &packages, &organization, &example, &clock] {
+                let request = responder.receive_run();
+                assert_eq!(
+                    request,
+                    format!("command_line_shell -c mkdir {directory}")
+                );
+                succeed(&mut responder);
+            }
+            for (path, content) in [
+                ("packages/org/example/clock/1.2.0.json", entry.as_bytes()),
+                ("root.json", b"Root"),
+                ("archive.xpk", archive),
+            ] {
+                responder.expect(Message::WriteBegin {
+                    path: &format!("{DIRECTORY}/{path}"),
+                    size: content.len() as u64,
+                    mode: None,
+                });
+                responder.send(Message::Done);
+                for data in content.chunks(MAXIMUM_DATA) {
+                    responder.expect(Message::WriteData { data });
+                    responder.send(Message::Done);
+                }
+                responder.expect(Message::WriteEnd {
+                    algorithm: HashAlgorithm::Sha256,
+                    digest: Sha256::digest(content).into(),
+                });
+                responder.send(Message::Done);
+            }
+            assert_eq!(
+                responder.receive_run(),
+                "package install /data/system/installation/archive.xpk --registry-files /data/system/installation --repository xila --allow-services"
+            );
+            succeed(&mut responder);
+            responder.expect(Message::Statistics { path: RECORD });
+            responder.send(Message::FileStatistics {
+                kind: EntryKind::File,
+                size: record.len() as u64,
+            });
+            responder.expect(Message::Read { path: RECORD });
+            responder.send(Message::Data {
+                data: record.as_bytes(),
+            });
+            responder.send(Message::DataEnd {
+                algorithm: HashAlgorithm::Sha256,
+                digest: Sha256::digest(record.as_bytes()).into(),
+            });
+            responder.expect(Message::List { path: DIRECTORY });
+            responder.send(Message::Entry {
+                kind: EntryKind::File,
+                size: 7,
+                name: "archive.xpk",
+            });
+            responder.send(Message::Done);
+            remove(&mut responder, &format!("{DIRECTORY}/archive.xpk"));
+            remove(&mut responder, DIRECTORY);
+            responder.end();
+
+            responder.greet();
+            responder.interrupt();
+        });
+        let (registry, archive) = (local("registry"), local("clock.xpk"));
+        let install = ["install-application", "--registry-files", &registry];
+        let options = ["--repository", "xila", "--allow-services", &archive];
+        let output = successful(device(&port, &[&install[..], &options].concat()));
+        let shown = String::from_utf8(output.stderr).unwrap();
+        let total = entry.len() + 4 + 7;
+        let sent = format!("Sent {} of {total} bytes.", entry.len());
+        for text in [
+            "Preparing the device.",
+            &sent,
+            "The device checks and installs the archive.",
+            "Installed org.example.clock 1.2.0.",
+        ] {
+            assert!(shown.contains(text), "{shown}");
+        }
+        failed(
+            device(&port, &[&install[..], &[&local("other.xpk")]].concat()),
+            "The registry files have no entry for this archive.",
         );
     });
 }

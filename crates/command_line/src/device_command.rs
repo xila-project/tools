@@ -1,13 +1,13 @@
 use std::{
-    fs::{File, Metadata},
+    fs::{self, File, Metadata},
     io::{self, Read, Write},
     path::Path,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use console::{Answer, EntryKind, FrameLimit, Identity, Password, SessionState, Status};
 use getargs_derive::{GetArgs, Subcommand};
-use management::Report;
+use management::{Installation, Report, Step};
 
 use crate::Result;
 
@@ -32,7 +32,7 @@ pub struct DeviceCommandLine<'a> {
     baud_rate: u32,
     /// Device idle timeout in seconds.
     ///
-    /// A change of the applications has a fixed limit of 120 seconds.
+    /// An operation on the applications has its own limits, at most 10 minutes.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     timeout: u16,
     /// Allow full frames on a pseudo terminal.
@@ -125,6 +125,25 @@ pub enum DeviceCommand<'a> {
     /// archive. The values are `unknown` when the record of the application is damaged
     /// or has another format. The repository of a local archive is `-`.
     Applications,
+    /// Install an application, or update it when the device has it.
+    ///
+    /// The device checks the archive with the files of its registry. The command also sets
+    /// the clock of the device to the time of this computer. The device needs no network.
+    InstallApplication {
+        /// Package archive (`.xpk`).
+        #[arg(value_name = "ARCHIVE")]
+        archive: &'a str,
+        /// Local directory with the layout of the registry. It has the files for this
+        /// archive, each with its signature.
+        #[arg(long, value_name = "DIRECTORY")]
+        registry_files: &'a str,
+        /// Repository of a new application, when the device has more than one.
+        #[arg(long, value_name = "NAME")]
+        repository: Option<&'a str>,
+        /// Accept the services of the package. They run without a user.
+        #[arg(long)]
+        allow_services: bool,
+    },
     /// Remove an installed application. The data of its users stays.
     RemoveApplication {
         /// Name of the package, for example `dev.xila.clock`.
@@ -217,6 +236,7 @@ enum PreparedCommand<'a> {
     Metadata(&'a str),
     Remove(&'a str),
     Applications,
+    InstallApplication(Installation),
     RemoveApplication(&'a str),
     RecoverApplications,
     Run(&'a str, Vec<&'a str>),
@@ -263,6 +283,17 @@ impl<'a> PreparedCommand<'a> {
             DeviceCommand::Metadata { remote } => Self::Metadata(remote),
             DeviceCommand::Remove { remote } => Self::Remove(remote),
             DeviceCommand::Applications => Self::Applications,
+            DeviceCommand::InstallApplication {
+                archive,
+                registry_files,
+                repository,
+                allow_services,
+            } => Self::InstallApplication(read_installation(
+                archive,
+                registry_files,
+                repository,
+                allow_services,
+            )?),
             DeviceCommand::RemoveApplication { name } => Self::RemoveApplication(name),
             DeviceCommand::RecoverApplications => Self::RecoverApplications,
             DeviceCommand::Run {
@@ -380,12 +411,26 @@ impl<'a> PreparedCommand<'a> {
                     )?;
                 }
             }
+            Self::InstallApplication(installation) => {
+                let installed =
+                    connection.change(management::install(installation), show_step())?;
+                let application = installed.application;
+                let version = application.origin.map(|origin| origin.version);
+                show(
+                    installed.report,
+                    &format!(
+                        "Installed {} {}.",
+                        application.name,
+                        version.unwrap_or_default()
+                    ),
+                );
+            }
             Self::RemoveApplication(name) => {
-                let report = connection.change(management::remove(name))?;
+                let report = connection.change(management::remove(name), |_, _| ())?;
                 show(report, &format!("Removed {name}."));
             }
             Self::RecoverApplications => {
-                let report = connection.change(management::recover())?;
+                let report = connection.change(management::recover(), |_, _| ())?;
                 show(
                     report,
                     "No operation on the applications is interrupted now.",
@@ -404,6 +449,54 @@ impl<'a> PreparedCommand<'a> {
             }
         }
         Ok(0)
+    }
+}
+
+/// Read the files of an installation. The device checks them.
+fn read_installation(
+    archive: &str,
+    registry_files: &str,
+    repository: Option<&str>,
+    allow_services: bool,
+) -> Result<Installation> {
+    const ROOT: &str = "/registry";
+    let registry = DirectoryContent::read(Path::new(registry_files), ROOT)?;
+    let registry_files = registry
+        .files
+        .into_iter()
+        .map(|(local, remote)| Ok((remote[ROOT.len() + 1..].into(), fs::read(local)?)))
+        .collect::<io::Result<_>>()?;
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    Ok(Installation {
+        archive: fs::read(archive)?,
+        registry_files,
+        repository: repository.map(Into::into),
+        time: time.as_secs().try_into()?,
+        allow_services,
+    })
+}
+
+/// Show the steps of an installation to a person.
+fn show_step() -> impl FnMut(Step, u64) {
+    let mut next = 1;
+    let mut last = None;
+    move |step, bytes| {
+        if let Step::Send { sent: files, total } = step {
+            let sent = files + bytes;
+            if sent >= next {
+                eprintln!("Sent {sent} of {total} bytes.");
+                next = sent.saturating_add(PROGRESS);
+            }
+        } else if last != Some(step) {
+            last = Some(step);
+            match step {
+                Step::Prepare => eprintln!("Preparing the device."),
+                Step::Install => {
+                    eprintln!("The device checks and installs the archive. This can take minutes.");
+                }
+                Step::Send { .. } | Step::Finish => {}
+            }
+        }
     }
 }
 
@@ -624,12 +717,15 @@ fn open(connection: &mut Connection, port: &str) -> Result<()> {
     }
 }
 
+/// Bytes between two lines about the progress.
+const PROGRESS: u64 = 64 * 1024;
+
 fn progress(action: &str) -> impl FnMut(u64) {
     let mut next = 1;
     move |bytes| {
         if bytes >= next {
             eprintln!("{action} {bytes} bytes.");
-            next = bytes.saturating_add(64 * 1024);
+            next = bytes.saturating_add(PROGRESS);
         }
     }
 }
@@ -667,5 +763,15 @@ mod tests {
         let error =
             execute(DeviceCommandLine::from_args(arguments.into_iter()).unwrap()).unwrap_err();
         assert!(error.to_string().contains("greater than zero"));
+    }
+
+    #[test]
+    fn an_incomplete_installation_names_the_command_that_ends_it() {
+        let error = Failure::Management(management::Error::Incomplete(Report {
+            text: "Text".into(),
+            is_complete: true,
+        }));
+        let text = "The device says: Text\nUse `recover-applications`.";
+        assert!(error.to_string().ends_with(text));
     }
 }
