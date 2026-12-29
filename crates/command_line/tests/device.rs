@@ -994,6 +994,26 @@ fn an_output_with_a_gap_is_an_error() {
     });
 }
 
+#[test]
+fn a_new_session_state_during_a_program_is_an_error() {
+    let (mut responder, _terminal, port) = pseudo_terminal();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "package",
+                arguments: "",
+            });
+            responder.send(Message::Done);
+            responder.send(welcome(SessionState::SignInRequired));
+            responder.interrupt();
+        });
+        let output = device(&port, &["run", "package"]);
+        assert_eq!(output.stdout, b"");
+        failed(output, "does not belong to the request");
+    });
+}
+
 /// The setting is a file on the device, and a second `enable` changes nothing.
 #[test]
 fn a_device_that_allows_sessions_needs_no_request_to_enable_them() {
