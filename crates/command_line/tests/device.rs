@@ -1018,10 +1018,12 @@ fn the_applications_are_listed_and_removed() {
                     arguments,
                 });
                 responder.send(Message::Done);
-                responder.send(Message::Data { data: b"Text\n" });
+                responder.send(Message::Data {
+                    data: b"First\n\x1b[2JLast\x07\n",
+                });
                 responder.send(Message::Exited {
                     status,
-                    output_size: 5,
+                    output_size: 16,
                 });
                 if status == 0 {
                     responder.end();
@@ -1031,6 +1033,20 @@ fn the_applications_are_listed_and_removed() {
             }
             responder.greet();
             responder.interrupt();
+
+            responder.greet();
+            responder.expect(Message::List { path: RECORDS });
+            responder.send(Message::Done);
+            responder.end();
+
+            responder.greet();
+            responder.expect(Message::Run {
+                path: "package",
+                arguments: "recover",
+            });
+            responder.send(Message::Done);
+            // The device restarts, and another person starts a session.
+            responder.send_numbered(NO_REQUEST, welcome(SessionState::Privileged));
         });
         let output = successful(device(&port, &["applications"]));
         assert_eq!(
@@ -1040,15 +1056,77 @@ fn the_applications_are_listed_and_removed() {
             )
         );
         let remove = ["remove-application", "org.example.clock"];
-        successful(device(&port, &remove));
+        let shown = |output: Output| String::from_utf8(output.stderr).unwrap();
+        // The other control characters could change what the terminal shows.
+        let text = "First\n\\u{1b}[2JLast\\u{7}";
+        assert!(shown(successful(device(&port, &remove))).contains(text));
         failed(
             device(&port, &remove),
-            "Another package operation did not end. Try again. The device says: Text",
+            &format!(
+                "Another package operation did not end. Try again. The device says: {text}\nIf this occurs again, use `recover-applications`."
+            ),
         );
-        successful(device(&port, &["recover-applications"]));
+        assert!(shown(successful(device(&port, &["recover-applications"]))).contains(text));
         failed(
             device(&port, &["remove-application", "--", "--all"]),
             "The name of a package",
+        );
+        assert!(
+            shown(successful(device(&port, &["applications"])))
+                .contains("No application is installed.")
+        );
+        failed(
+            device(&port, &["recover-applications"]),
+            "The operation can be complete, partial or not started. Use `applications` to see the result",
+        );
+    });
+}
+
+#[test]
+fn a_change_can_end_without_a_text_and_without_a_result() {
+    let (mut responder, terminal, port) = pseudo_terminal();
+    // The command must not keep this end of the terminal open.
+    // SAFETY: the descriptor is open.
+    let result = unsafe {
+        libc::fcntl(
+            responder.port.get_ref().as_raw_fd(),
+            libc::F_SETFD,
+            libc::FD_CLOEXEC,
+        )
+    };
+    assert_eq!(result, 0);
+    let recover = Message::Run {
+        path: "package",
+        arguments: "recover",
+    };
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            responder.greet();
+            responder.expect(recover);
+            responder.send(Message::Done);
+            responder.text(b"A line of the log\r\n");
+            responder.send(Message::Exited {
+                status: 0,
+                output_size: 0,
+            });
+            responder.end();
+
+            responder.greet();
+            responder.expect(recover);
+            responder.send(Message::Done);
+            // The person removes the cable.
+            drop((responder, terminal));
+        });
+        let output = successful(device(&port, &["recover-applications"]));
+        let shown = String::from_utf8(output.stderr).unwrap();
+        assert!(shown.contains("A line of the log"), "{shown}");
+        assert!(
+            shown.contains("No operation on the applications is interrupted now."),
+            "{shown}"
+        );
+        failed(
+            device(&port, &["recover-applications"]),
+            " The operation can be complete, partial or not started. Use `applications`",
         );
     });
 }

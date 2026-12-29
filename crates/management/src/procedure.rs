@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
     future::{Future, poll_fn},
@@ -8,7 +8,7 @@ use core::{
 
 use console::{Answer, Session};
 
-use crate::Error;
+use crate::{Error, Report};
 
 /// Largest output of one program that a procedure keeps, in bytes. The end of the
 /// output has the reason of an error.
@@ -16,17 +16,19 @@ const MAXIMUM_OUTPUT: usize = 4096;
 
 type Start = Box<dyn FnOnce(&mut Session) -> Result<(), console::Error>>;
 type Response = Result<Answer, console::Error>;
+type Sequence<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
 
 /// A sequence of requests on one session.
 ///
 /// Call [`Self::start`], then [`Self::answer`] with the end of each request, until one
 /// of them gives the result. Between the two calls, the caller operates the session as
-/// for one request.
+/// for one request. After the result, the two methods do nothing and give [`None`].
 ///
 /// A procedure that is dropped starts no more requests. The present one continues:
 /// stop it with [`Session::interrupt`].
 pub struct Procedure<T> {
-    future: Pin<Box<dyn Future<Output = Result<T, Error>>>>,
+    /// [`None`] after its end.
+    sequence: Option<Sequence<T>>,
     requests: Requests,
 }
 
@@ -37,7 +39,7 @@ impl<T> Procedure<T> {
     {
         let requests = Requests::default();
         Self {
-            future: Box::pin(sequence(requests.clone())),
+            sequence: Some(Box::pin(sequence(requests.clone()))),
             requests,
         }
     }
@@ -46,11 +48,15 @@ impl<T> Procedure<T> {
     pub fn start(&mut self, session: &mut Session) -> Option<Result<T, Error>> {
         let mut context = Context::from_waker(Waker::noop());
         loop {
-            if let Poll::Ready(result) = self.future.as_mut().poll(&mut context) {
+            let sequence = self.sequence.as_mut()?;
+            if let Poll::Ready(result) = sequence.as_mut().poll(&mut context) {
+                self.sequence = None;
                 return Some(result);
             }
             let start = self.requests.0.start.take()?;
-            match start(session) {
+            let started = start(session);
+            self.requests.0.is_sent.set(started.is_ok());
+            match started {
                 Ok(()) => return None,
                 // The session did not send this request, so the sequence gets the error
                 // as the answer.
@@ -77,7 +83,10 @@ impl<T> Procedure<T> {
         let mut output = self.requests.0.output.borrow_mut();
         output.extend_from_slice(bytes);
         let excess = output.len().saturating_sub(MAXIMUM_OUTPUT);
-        output.drain(..excess);
+        if excess != 0 {
+            output.drain(..excess);
+            self.requests.0.is_cut.set(true);
+        }
     }
 }
 
@@ -85,10 +94,14 @@ impl<T> Procedure<T> {
 struct Exchange {
     /// The next request.
     start: Cell<Option<Start>>,
+    /// The session accepted the last request.
+    is_sent: Cell<bool>,
     /// The end of the present request.
     response: Cell<Option<Response>>,
     /// Output of the present program.
     output: RefCell<Vec<u8>>,
+    /// The start of the output is not in `output`.
+    is_cut: Cell<bool>,
 }
 
 /// The side of the sequence.
@@ -101,13 +114,23 @@ impl Requests {
         &self,
         start: impl FnOnce(&mut Session) -> Result<(), console::Error> + 'static,
     ) -> Response {
-        self.0.output.borrow_mut().clear();
         self.0.start.set(Some(Box::new(start)));
         poll_fn(|_| self.0.response.take().map_or(Poll::Pending, Poll::Ready)).await
     }
 
-    /// The output of the last program.
-    pub(crate) fn take_output(&self) -> Vec<u8> {
-        self.0.output.take()
+    /// Whether the session accepted the last request.
+    pub(crate) fn is_sent(&self) -> bool {
+        self.0.is_sent.get()
+    }
+
+    /// Take the output of the last program. `is_complete` is the value of the session.
+    pub(crate) fn report(&self, is_complete: bool) -> Report {
+        let is_cut = self.0.is_cut.take();
+        Report {
+            text: String::from_utf8_lossy(&self.0.output.take())
+                .trim()
+                .to_owned(),
+            is_complete: is_complete && !is_cut,
+        }
     }
 }

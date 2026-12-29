@@ -7,13 +7,14 @@ use std::{
 
 use console::{Answer, EntryKind, FrameLimit, Identity, Password, SessionState, Status};
 use getargs_derive::{GetArgs, Subcommand};
+use management::Report;
 
 use crate::Result;
 
 mod connection;
 mod directory;
 mod transport;
-use connection::{Connection, Failure};
+use connection::{Connection, Failure, Printable};
 use directory::DirectoryContent;
 use transport::{Cancellation, Port};
 
@@ -30,6 +31,8 @@ pub struct DeviceCommandLine<'a> {
     #[arg(long, value_name = "RATE", default_value_t = console::BAUD_RATE)]
     baud_rate: u32,
     /// Device idle timeout in seconds.
+    ///
+    /// A change of the applications has a fixed limit of 120 seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     timeout: u16,
     /// Allow full frames on a pseudo terminal.
@@ -357,7 +360,11 @@ impl<'a> PreparedCommand<'a> {
                 connection.answer()?;
             }
             Self::Applications => {
-                for application in connection.perform(management::applications())? {
+                let applications = connection.perform(management::applications())?;
+                if applications.is_empty() {
+                    eprintln!("No application is installed.");
+                }
+                for application in applications {
                     let (version, repository, digest) = match &application.origin {
                         Some(origin) => (
                             &*origin.version,
@@ -374,12 +381,15 @@ impl<'a> PreparedCommand<'a> {
                 }
             }
             Self::RemoveApplication(name) => {
-                connection.perform(management::remove(name))?;
-                eprintln!("Removed {name}.");
+                let report = connection.change(management::remove(name))?;
+                show(report, &format!("Removed {name}."));
             }
             Self::RecoverApplications => {
-                connection.perform(management::recover())?;
-                eprintln!("No operation on the applications is interrupted now.");
+                let report = connection.change(management::recover())?;
+                show(
+                    report,
+                    "No operation on the applications is interrupted now.",
+                );
             }
             Self::Run(executable, arguments) => {
                 let (status, is_complete) = connection.run(executable, &arguments, &mut output)?;
@@ -394,6 +404,15 @@ impl<'a> PreparedCommand<'a> {
             }
         }
         Ok(0)
+    }
+}
+
+/// Show the text of a change that succeeded, or `other` when the device wrote nothing.
+fn show(report: Report, other: &str) {
+    if report.text.is_empty() && report.is_complete {
+        eprintln!("{other}");
+    } else {
+        eprintln!("{}", Printable(report));
     }
 }
 

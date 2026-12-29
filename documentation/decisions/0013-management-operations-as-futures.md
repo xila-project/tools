@@ -39,7 +39,10 @@ an error is the exit status of `package`, and never its text.
 - A procedure that is dropped starts no more requests. It cannot clean up then.
 - The firmware needs the command `package`. Without it, the change gives
   `NotSupported`.
-- A record with another format shows only the name of its application.
+- A record with another format, or one that the device cannot read, shows only the name
+  of its application. It does not hide the other applications.
+- When the session ends during a change, the result is unknown. This has its own error,
+  because a refusal means that the device changed nothing.
 
 ## Impact on the design priorities
 

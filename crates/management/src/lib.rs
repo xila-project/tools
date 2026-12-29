@@ -14,7 +14,7 @@ mod error;
 mod procedure;
 
 pub use applications::{Application, applications, recover, remove};
-pub use error::{Error, Problem};
+pub use error::{Error, Problem, Report};
 pub use procedure::Procedure;
 
 #[cfg(test)]

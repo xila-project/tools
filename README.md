@@ -204,7 +204,9 @@ xila device --port "$PORT" --user alice recover-applications
 version, the repository and the SHA-256 of the archive. `remove-application` keeps the
 data of the users. `recover-applications` ends an operation that a loss of power
 interrupted. Each other change does this first. These two commands run `package` on the
-board, so the firmware must have it.
+board, so the firmware must have it. When the connection ends during a change, the change
+can be complete, partial or not started: use `applications`, then
+`recover-applications`.
 
 `push` gives a new device file the read, write and execute bits of the local
 file. An existing device file keeps its bits, so a pulled program stays

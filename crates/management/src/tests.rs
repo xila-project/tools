@@ -92,6 +92,12 @@ impl<T: Debug + PartialEq> Board<T> {
         for message in messages {
             self.receive(message);
         }
+        self.advance(Duration::ZERO);
+    }
+
+    /// Give the events of the session at the time `now`.
+    fn advance(&mut self, now: Duration) {
+        self.session.advance(now);
         while let Some(event) = self.session.next_event() {
             let answer = match event {
                 Event::Completed(answer) => Ok(answer),
@@ -126,9 +132,18 @@ impl<T: Debug + PartialEq> Board<T> {
     }
 
     #[track_caller]
+    fn expect_lost(&mut self, error: console::Error) {
+        assert_eq!(self.result.take(), Some(Err(Error::NoResult(error))));
+    }
+
+    #[track_caller]
     fn expect_result(&mut self, result: Result<T, Error>) {
         assert_eq!(self.result.take(), Some(result));
         assert_eq!(self.request(), "nothing");
+        // A web page can call the procedure again.
+        let answer = Err(console::Error::Closed);
+        assert_eq!(self.procedure.answer(&mut self.session, answer), None);
+        assert_eq!(self.procedure.start(&mut self.session), None);
     }
 }
 
@@ -137,6 +152,13 @@ fn entry(name: &str) -> Message<'_> {
         kind: EntryKind::File,
         size: 1,
         name,
+    }
+}
+
+fn report(text: &str) -> Report {
+    Report {
+        text: text.into(),
+        is_complete: true,
     }
 }
 
@@ -206,6 +228,54 @@ fn the_applications_are_the_records_of_the_device() {
     );
 }
 
+/// A person must see the other applications, and can remove this one.
+#[test]
+fn a_record_that_cannot_be_read_does_not_hide_the_other_applications() {
+    let mut board = Board::new(applications());
+    board.expect(&format!("list {RECORDS}"));
+    board.answer(&[
+        entry("org.example.failed.json"),
+        entry("org.example.invalid.json"),
+        // The host does not read it.
+        Message::Entry {
+            kind: EntryKind::File,
+            size: 8 * 1024 + 1,
+            name: "org.example.large.json",
+        },
+        entry("org.example.valid.json"),
+        Message::Done,
+    ]);
+    for (name, code) in [
+        ("failed", FailureCode::Failed),
+        ("invalid", FailureCode::InvalidRequest),
+    ] {
+        board.expect(&format!("statistics {RECORDS}/org.example.{name}.json"));
+        board.answer(&[failure(code)]);
+    }
+    board.answer_file("org.example.valid.json", &record("org.example.valid"));
+    let found: Vec<_> = board.result.take().unwrap().unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|application| (&*application.name, application.origin.is_some()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("org.example.failed", false),
+            ("org.example.invalid", false),
+            ("org.example.large", false),
+            ("org.example.valid", true),
+        ]
+    );
+
+    let mut board = Board::new(applications());
+    board.expect(&format!("list {RECORDS}"));
+    board.answer(&[entry("org.example.first.json"), Message::Done]);
+    board.expect(&format!("statistics {RECORDS}/org.example.first.json"));
+    board.answer(&[failure(FailureCode::PermissionDenied)]);
+    board.expect_result(Err(refused(FailureCode::PermissionDenied)));
+}
+
 #[test]
 fn a_device_without_a_package_directory_has_no_application() {
     let mut board = Board::new(applications());
@@ -240,8 +310,63 @@ fn a_change_runs_the_command_of_the_device() {
                 output_size: 9,
             },
         ]);
-        board.expect_result(Ok(()));
+        board.expect_result(Ok(report("Removed.")));
     }
+}
+
+/// The device sent more bytes than the session received.
+#[test]
+fn a_report_says_that_a_part_is_missing() {
+    for (status, text, shown) in [
+        (0, "Removed.", "Removed. (A part of the text is missing.)"),
+        (
+            1,
+            "",
+            "The operation failed. The device says: (The text is missing.)",
+        ),
+    ] {
+        let mut board = Board::new(recover());
+        board.expect("run package recover");
+        board.answer(&[
+            Message::Done,
+            Message::Data {
+                data: text.as_bytes(),
+            },
+            Message::Exited {
+                status,
+                output_size: 100,
+            },
+        ]);
+        let result = match board.result.take().unwrap() {
+            Ok(report) => format!("{report}"),
+            Err(error) => format!("{error}"),
+        };
+        assert_eq!(result, shown);
+    }
+}
+
+#[test]
+fn a_change_without_a_result_is_not_a_refusal() {
+    let mut board = Board::new(recover());
+    board.expect("run package recover");
+    board.answer(&[Message::Done]);
+    board.advance(Duration::from_secs(119));
+    assert_eq!(board.result, None);
+    board.advance(Duration::from_secs(120));
+    board.expect_lost(console::Error::NoAnswer);
+
+    // The session is over before the device says that it started the command.
+    let mut board = Board::new(recover());
+    board.expect("run package recover");
+    board.session.interrupt();
+    board.answer(&[]);
+    board.expect_lost(console::Error::Closed);
+
+    // The device did not start it.
+    let mut board = Board::new(recover());
+    board.expect("run package recover");
+    board.answer(&[failure(FailureCode::Failed)]);
+    board.expect_result(Err(refused(FailureCode::Failed)));
 }
 
 #[test]
@@ -273,7 +398,7 @@ fn each_exit_status_has_its_problem() {
         ]);
         board.expect_result(Err(Error::Package {
             problem,
-            text: "package: reason".into(),
+            report: report("package: reason"),
         }));
     }
 }
@@ -294,11 +419,12 @@ fn a_program_cannot_fill_the_memory_of_the_host() {
             output_size: 10_007,
         },
     ]);
-    let Some(Err(Error::Package { text, .. })) = board.result else {
+    let Some(Err(Error::Package { report, .. })) = board.result else {
         panic!("the procedure did not fail");
     };
-    assert_eq!(text.len(), 4096);
-    assert!(text.ends_with("x reason"));
+    assert_eq!(report.text.len(), 4096);
+    assert!(report.text.ends_with("x reason"));
+    assert!(!report.is_complete);
 }
 
 #[test]
@@ -335,6 +461,43 @@ fn a_closed_session_ends_the_procedure() {
         board.result,
         Some(Err(Error::Session(console::Error::Closed)))
     );
+}
+
+#[test]
+fn each_error_has_its_own_text() {
+    let refused = |problem| Error::Package {
+        problem,
+        report: report("reason"),
+    };
+    let mut texts: Vec<String> = [
+        Error::InvalidName,
+        Error::Session(console::Error::Closed),
+        Error::NoResult(console::Error::Closed),
+        Error::NotSupported,
+        refused(Problem::Other),
+        refused(Problem::StorageFull),
+        refused(Problem::Busy),
+        refused(Problem::Expired),
+        refused(Problem::NotTrusted),
+        refused(Problem::Incompatible),
+        refused(Problem::ConsentNeeded),
+    ]
+    .iter()
+    .map(|error| format!("{error}"))
+    .collect();
+    assert_eq!(texts[1], format!("{}", console::Error::Closed));
+    for text in &texts[4..] {
+        assert!(text.ends_with(". The device says: reason"), "{text}");
+    }
+    let silent = Error::Package {
+        problem: Problem::Other,
+        report: report(""),
+    };
+    assert_eq!(format!("{silent}"), "The operation failed.");
+    let count = texts.len();
+    texts.sort();
+    texts.dedup();
+    assert_eq!(texts.len(), count);
 }
 
 /// The caller did not open the session.

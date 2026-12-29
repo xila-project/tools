@@ -1,5 +1,5 @@
 use std::{
-    fmt,
+    fmt::{self, Write as _},
     io::{self, Read, Write},
     time::{Duration, Instant},
 };
@@ -8,7 +8,7 @@ use console::{
     Answer, Error, Event, FailureCode, FileStatistics, FrameLimit, Options, Session, SessionState,
 };
 
-use management::Procedure;
+use management::{Problem, Procedure};
 
 use super::transport::Port;
 
@@ -19,6 +19,8 @@ pub(super) enum Failure {
     Session(Error),
     /// The device refuses a change of its applications, or a request of it failed.
     Management(management::Error),
+    /// The port or the user stops a change of the applications.
+    Change(io::Error),
     /// The port, a local file or the user stops the request.
     Local(io::Error),
 }
@@ -37,15 +39,50 @@ impl From<io::Error> for Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const LOOK: &str = "Use `applications` to see the result, and `recover-applications` to end an interrupted operation.";
         match self {
-            Self::Session(error) => error.fmt(formatter),
-            Self::Management(error) => error.fmt(formatter),
+            Self::Session(error) => Printable(error).fmt(formatter),
+            Self::Management(error) => {
+                Printable(error).fmt(formatter)?;
+                match error {
+                    management::Error::NoResult(_) => write!(formatter, " {LOOK}"),
+                    management::Error::Package {
+                        problem: Problem::Busy,
+                        ..
+                    } => write!(
+                        formatter,
+                        "\nIf this occurs again, use `recover-applications`."
+                    ),
+                    _ => Ok(()),
+                }
+            }
+            Self::Change(error) => write!(
+                formatter,
+                "{error} The operation can be complete, partial or not started. {LOOK}"
+            ),
             Self::Local(error) => error.fmt(formatter),
         }
     }
 }
 
 impl std::error::Error for Failure {}
+
+/// A text of the device for the terminal. A control character could change what the
+/// terminal shows, so only a line feed stays as it is.
+pub(super) struct Printable<T>(pub(super) T);
+
+impl<T: fmt::Display> fmt::Display for Printable<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for character in self.0.to_string().chars() {
+            if character.is_control() && character != '\n' {
+                write!(formatter, "{}", character.escape_default())?;
+            } else {
+                formatter.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A session on a port. Each method waits for the end of its request.
 pub(super) struct Connection {
@@ -103,7 +140,7 @@ impl Connection {
                 match event {
                     Event::Completed(answer) => return Ok(answer),
                     Event::Failed(error) | Event::Closed(Some(error)) => return Err(error.into()),
-                    Event::Closed(None) => return Ok(Answer::Done),
+                    Event::Closed(None) => return Err(Error::Closed.into()),
                     event => handle(event)?,
                 }
             }
@@ -196,9 +233,20 @@ impl Connection {
         }
     }
 
+    /// Change the applications. The change can continue after an error of the port.
+    pub(super) fn change<T>(&mut self, procedure: Procedure<T>) -> Result<T, Failure> {
+        self.perform(procedure).map_err(|error| match error {
+            Failure::Local(error) => Failure::Change(error),
+            error => error,
+        })
+    }
+
     pub(super) fn end(&mut self) -> Result<(), Failure> {
         self.session.end()?;
-        self.answer().map(|_| ())
+        match self.answer() {
+            Err(Failure::Session(Error::Closed)) => Ok(()),
+            answer => answer.map(|_| ()),
+        }
     }
 
     /// Stop the session after an error. The first error is the important one.

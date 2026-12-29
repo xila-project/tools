@@ -6,13 +6,38 @@ use core::fmt;
 pub enum Error {
     /// The name is not the name of a package.
     InvalidName,
-    /// A request of the session failed.
+    /// A request of the session failed. The device changed nothing.
     Session(console::Error),
+    /// The device started a change and did not give its result. The change can be complete,
+    /// partial or not started. Read [`applications`](crate::applications) again, and use
+    /// [`recover`](crate::recover).
+    NoResult(console::Error),
     /// The firmware does not have the command `package`.
     NotSupported,
-    /// The command `package` refused the operation. The text comes from the device, and
-    /// can be empty.
-    Package { problem: Problem, text: String },
+    /// The command `package` refused the operation.
+    Package { problem: Problem, report: Report },
+}
+
+/// What the command `package` wrote.
+///
+/// The text comes from the device, is for a person, and can be empty. It can have control
+/// characters: show it as text, and never as markup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub text: String,
+    /// False when a part of the text is damaged, lost, or too long to keep.
+    pub is_complete: bool,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.text)?;
+        match (self.is_complete, self.text.is_empty()) {
+            (true, _) => Ok(()),
+            (false, true) => formatter.write_str("(The text is missing.)"),
+            (false, false) => formatter.write_str(" (A part of the text is missing.)"),
+        }
+    }
 }
 
 /// The reason of the command `package`, from its exit status.
@@ -62,7 +87,7 @@ impl From<console::Error> for Error {
 impl fmt::Display for Problem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Other => "The device refused the operation.",
+            Self::Other => "The operation failed.",
             Self::StorageFull => "The storage of the device is full. Remove an application.",
             Self::Busy => "Another package operation did not end. Try again.",
             Self::Expired => {
@@ -82,13 +107,17 @@ impl fmt::Display for Error {
                 "The name of a package has parts with a point between them, for example `dev.xila.clock`.",
             ),
             Self::Session(error) => error.fmt(formatter),
+            Self::NoResult(error) => write!(
+                formatter,
+                "{error} The operation can be complete, partial or not started."
+            ),
             Self::NotSupported => {
                 formatter.write_str("The firmware does not have the command `package`.")
             }
-            Self::Package { problem, text } => {
+            Self::Package { problem, report } => {
                 problem.fmt(formatter)?;
-                if !text.is_empty() {
-                    write!(formatter, " The device says: {text}")?;
+                if !report.text.is_empty() || !report.is_complete {
+                    write!(formatter, " The device says: {report}")?;
                 }
                 Ok(())
             }
