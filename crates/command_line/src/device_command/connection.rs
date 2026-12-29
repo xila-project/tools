@@ -8,7 +8,7 @@ use console::{
     Answer, Error, Event, FailureCode, FileStatistics, FrameLimit, Options, Session, SessionState,
 };
 
-use management::{Problem, Procedure};
+use management::{Problem, Procedure, Step};
 
 use super::transport::Port;
 
@@ -46,6 +46,9 @@ impl fmt::Display for Failure {
                 Printable(error).fmt(formatter)?;
                 match error {
                     management::Error::NoResult(_) => write!(formatter, " {LOOK}"),
+                    management::Error::Incomplete(_) => {
+                        write!(formatter, "\nUse `recover-applications`.")
+                    }
                     management::Error::Package {
                         problem: Problem::Busy,
                         ..
@@ -211,14 +214,33 @@ impl Connection {
 
     /// Do each request of `procedure`, and return its result. The console text that is
     /// not output, for example the log, goes to the error output.
-    pub(super) fn perform<T>(&mut self, mut procedure: Procedure<T>) -> Result<T, Failure> {
+    pub(super) fn perform<T>(&mut self, procedure: Procedure<T>) -> Result<T, Failure> {
+        self.perform_steps(procedure, |_, _| ())
+    }
+
+    /// Like [`Self::perform`], and give each step and the bytes of the present file to
+    /// `show`.
+    fn perform_steps<T>(
+        &mut self,
+        mut procedure: Procedure<T>,
+        mut show: impl FnMut(Step, u64),
+    ) -> Result<T, Failure> {
         let mut result = procedure.start(&mut self.session);
         loop {
             if let Some(result) = result {
                 return result.map_err(Failure::Management);
             }
+            let step = procedure.step();
+            if let Some(step) = step {
+                show(step, 0);
+            }
             let answer = match self.receive(|event| {
                 match event {
+                    Event::Progress(bytes) => {
+                        if let Some(step) = step {
+                            show(step, bytes);
+                        }
+                    }
                     Event::Output(bytes) => procedure.output(&bytes),
                     Event::Text(bytes) => io::stderr().write_all(&bytes)?,
                     _ => {}
@@ -234,11 +256,16 @@ impl Connection {
     }
 
     /// Change the applications. The change can continue after an error of the port.
-    pub(super) fn change<T>(&mut self, procedure: Procedure<T>) -> Result<T, Failure> {
-        self.perform(procedure).map_err(|error| match error {
-            Failure::Local(error) => Failure::Change(error),
-            error => error,
-        })
+    pub(super) fn change<T>(
+        &mut self,
+        procedure: Procedure<T>,
+        show: impl FnMut(Step, u64),
+    ) -> Result<T, Failure> {
+        self.perform_steps(procedure, show)
+            .map_err(|error| match error {
+                Failure::Local(error) => Failure::Change(error),
+                error => error,
+            })
     }
 
     pub(super) fn end(&mut self) -> Result<(), Failure> {

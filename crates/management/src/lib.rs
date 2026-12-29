@@ -11,10 +11,12 @@ extern crate alloc;
 
 mod applications;
 mod error;
+mod installation;
 mod procedure;
 
 pub use applications::{Application, applications, recover, remove};
 pub use error::{Error, Problem, Report};
+pub use installation::{Installation, Installed, Step, install};
 pub use procedure::Procedure;
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ Each function returns a `Procedure`, a sequence of requests on one session:
 | Function | Result |
 | --- | --- |
 | `applications` | The installed applications, with their version, repository and digest |
+| `install` | Installs an archive with the files of its registry, or updates the application |
 | `remove` | Removes an application. The data of the users stays. The result is the text of the device |
 | `recover` | Ends an interrupted installation, update or removal. The result is the text of the device |
 
@@ -37,6 +38,35 @@ assert_eq!(result, Some(Err(Error::Closed.into())));
 
 The changes need a session with all rights. The device checks them.
 
+## Installation
+
+`install` needs the archive, the files of the registry for this archive, and the present
+time. The caller gets the files, for example from the registry with HTTPS. The device
+needs no network. The caller can give more files, for example the complete registry: the
+procedure sends only those that can be necessary for the archive. The procedure does these
+steps, and `Procedure::step` gives the present
+one to show it to a person:
+
+| Step | Work |
+| --- | --- |
+| `Prepare` | Reads the record of the application, sets the clock of the device, and makes the directories |
+| `Send` | Sends the files, with the bytes that were sent and the total |
+| `Install` | The device checks the signatures and installs the archive. It gives no progress |
+| `Finish` | Reads the record again, compares its digest with the archive, and removes the files |
+
+The device decides if it accepts the archive. The crate has no option that skips a check.
+`Problem::ConsentNeeded` means that the package has services. The report names them. Ask
+the person, then call `install` again with `allow_services`. Do not ask when
+`Report::is_complete` is false, because the person cannot see each service. Try again.
+
+After a lost connection, open the session and call `install` again. When the device has
+the archive from the repository, the procedure sends nothing. It ends an interrupted
+operation and removes the files.
+
+The device cannot update an application that comes from a local archive or from another
+repository, or that has a damaged record. The procedure then gives an error before it sends
+a file. For a local archive and a damaged record, remove the application first.
+
 ## Errors
 
 `Error::Package` has the reason of the command `package` of the device. The crate reads
@@ -52,7 +82,19 @@ console. Read `applications` again after a change.
 ## Limits
 
 - An application has no displayed name and no size, because its record does not have them.
-- A program of `package` has a time limit of 120 seconds without output.
+- `package` has a time limit without output: 600 seconds for an installation, and 120
+  seconds for a removal and a recovery.
+- `install` replaces the time of the device with the time of the caller, also when the
+  device has a better time.
+- Two sessions use the same directory on the device. Do not start two installations at the
+  same time: one can remove the files of the other. The device refuses a damaged archive.
+- `Error::NotStored` has no exact reason: the protocol has no code for a full storage.
+- The storage must hold the archive and the application at the same time.
+- After a consent for services, `install` sends all files again.
+- On a serial line, the request with a repository name of more than about 45 characters
+  does not fit in a frame.
+- When the connection is lost, the files stay in `/data/system/installation`. The next
+  `install` or `recover` removes them.
 - `Application::origin` is `None` when the device cannot read the record, when the record
   is larger than 8 KiB, or when it has another format, for example on a newer device.
 

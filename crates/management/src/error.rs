@@ -6,16 +6,44 @@ use core::fmt;
 pub enum Error {
     /// The name is not the name of a package.
     InvalidName,
-    /// A request of the session failed. The device changed nothing.
+    /// This name is not the name of a repository.
+    InvalidRepository(String),
+    /// The name of this file in the directory for installations is not permitted.
+    InvalidEntry(String),
+    /// No registry file is the entry of the archive.
+    NoEntry,
+    /// The registry files have entries of two applications for the archive.
+    SeveralEntries,
+    /// The record of the installed application is damaged, or has a format that this
+    /// crate does not know. The device refuses an update of a damaged one.
+    UnknownOrigin,
+    /// The installed application comes from a local archive. The device refuses its update
+    /// from a repository.
+    LocalOrigin,
+    /// The installed application comes from this other repository.
+    OtherRepository(String),
+    /// A request of the session failed. The applications did not change.
     Session(console::Error),
     /// The device started a change and did not give its result. The change can be complete,
     /// partial or not started. Read [`applications`](crate::applications) again, and use
     /// [`recover`](crate::recover).
     NoResult(console::Error),
-    /// The firmware does not have the command `package`.
-    NotSupported,
+    /// The firmware does not have this program.
+    NotSupported(&'static str),
     /// The command `package` refused the operation.
     Package { problem: Problem, report: Report },
+    /// The device cannot set its clock or make the directories of an installation. The
+    /// applications did not change.
+    Preparation(Report),
+    /// The device did not store a file of the installation, and gave this text. Its storage
+    /// can be full. The applications did not change.
+    NotStored(Report),
+    /// The application is in place, but `package` reported an error after this, for example
+    /// for a service. Use [`recover`](crate::recover) and read its text.
+    Incomplete(Report),
+    /// `package` succeeded, but the device has another archive of the application, or none.
+    /// Another session changed it.
+    OtherArchive,
 }
 
 /// What the command `package` wrote.
@@ -27,6 +55,15 @@ pub struct Report {
     pub text: String,
     /// False when a part of the text is damaged, lost, or too long to keep.
     pub is_complete: bool,
+}
+
+impl Report {
+    fn quote(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_complete && self.text.is_empty() {
+            return Ok(());
+        }
+        write!(formatter, " The device says: {self}")
+    }
 }
 
 impl fmt::Display for Report {
@@ -91,10 +128,12 @@ impl fmt::Display for Problem {
             Self::StorageFull => "The storage of the device is full. Remove an application.",
             Self::Busy => "Another package operation did not end. Try again.",
             Self::Expired => {
-                "The registry files are too old or not complete, or the clock of the device is not correct."
+                "The registry files are too old or not complete, or the clock of the device is not correct. Get the registry files again."
             }
             Self::NotTrusted => "The package is damaged, withdrawn or not trusted. Do not install it.",
-            Self::Incompatible => "The package is not for this device or its firmware.",
+            Self::Incompatible => {
+                "The package is not for this device or its firmware. Select another version, or update the firmware."
+            }
             Self::ConsentNeeded => "The package has services that you must accept.",
         })
     }
@@ -111,15 +150,54 @@ impl fmt::Display for Error {
                 formatter,
                 "{error} The operation can be complete, partial or not started."
             ),
-            Self::NotSupported => {
-                formatter.write_str("The firmware does not have the command `package`.")
+            Self::InvalidRepository(name) => {
+                write!(formatter, "{name:?} is not the name of a repository.")
+            }
+            Self::InvalidEntry(path) => write!(
+                formatter,
+                "The device has the file {path:?}. Its name is not permitted there. Remove the file."
+            ),
+            Self::NoEntry => formatter.write_str(
+                "The registry files have no entry for this archive. Get the archive and the files again, or update this tool.",
+            ),
+            Self::SeveralEntries => formatter.write_str(
+                "The registry files have more than one application for this archive.",
+            ),
+            Self::UnknownOrigin => formatter.write_str(
+                "This tool cannot read the record of the installed application. Update this tool. If the record is damaged, remove the application and install it again. The data of its users stays.",
+            ),
+            Self::LocalOrigin => formatter.write_str(
+                "The installed application comes from a local archive. Remove it and install it again. The data of its users stays.",
+            ),
+            Self::OtherRepository(name) => write!(
+                formatter,
+                "The installed application comes from the repository {name:?}. Select this repository, or remove the application and install it again."
+            ),
+            Self::NotSupported(program) => {
+                write!(formatter, "The firmware does not have the command `{program}`.")
+            }
+            Self::Preparation(report) => {
+                formatter.write_str("The device cannot prepare the installation.")?;
+                report.quote(formatter)
+            }
+            Self::NotStored(report) => {
+                formatter.write_str(
+                    "The device did not store the files. If its storage is full, remove an application.",
+                )?;
+                report.quote(formatter)
+            }
+            Self::Incomplete(report) => {
+                formatter.write_str(
+                    "The application is installed, but its installation is not complete.",
+                )?;
+                report.quote(formatter)
+            }
+            Self::OtherArchive => {
+                formatter.write_str("The device does not have this archive now. Try again.")
             }
             Self::Package { problem, report } => {
                 problem.fmt(formatter)?;
-                if !report.text.is_empty() || !report.is_complete {
-                    write!(formatter, " The device says: {report}")?;
-                }
-                Ok(())
+                report.quote(formatter)
             }
         }
     }

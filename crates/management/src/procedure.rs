@@ -4,11 +4,12 @@ use core::{
     future::{Future, poll_fn},
     pin::Pin,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
-use console::{Answer, Session};
+use console::{Answer, Entry, FailureCode, Session};
 
-use crate::{Error, Report};
+use crate::{Error, Report, Step};
 
 /// Largest output of one program that a procedure keeps, in bytes. The end of the
 /// output has the reason of an error.
@@ -78,6 +79,12 @@ impl<T> Procedure<T> {
         self.start(session)
     }
 
+    /// The present part of [`install`](crate::install), to show it to a person. [`None`]
+    /// for the other procedures.
+    pub fn step(&self) -> Option<Step> {
+        self.requests.0.step.get()
+    }
+
     /// Give the bytes of the event `Output`.
     pub fn output(&mut self, bytes: &[u8]) {
         let mut output = self.requests.0.output.borrow_mut();
@@ -94,6 +101,7 @@ impl<T> Procedure<T> {
 struct Exchange {
     /// The next request.
     start: Cell<Option<Start>>,
+    step: Cell<Option<Step>>,
     /// The session accepted the last request.
     is_sent: Cell<bool>,
     /// The end of the present request.
@@ -118,13 +126,49 @@ impl Requests {
         poll_fn(|_| self.0.response.take().map_or(Poll::Pending, Poll::Ready)).await
     }
 
-    /// Whether the session accepted the last request.
-    pub(crate) fn is_sent(&self) -> bool {
-        self.0.is_sent.get()
+    /// List a directory. [`None`] when the device does not have it.
+    pub(crate) async fn list(&self, path: String) -> Result<Option<Vec<Entry>>, Error> {
+        match self.request(move |session| session.list(&path)).await {
+            Ok(Answer::Entries(entries)) => Ok(Some(entries)),
+            Err(error) if is_not_found(&error) => Ok(None),
+            answer => Err(unexpected(answer)),
+        }
+    }
+
+    pub(crate) fn set_step(&self, step: Step) {
+        self.0.step.set(Some(step));
+    }
+
+    /// Run a program that changes the device, and return its exit status and its output.
+    pub(crate) async fn run(
+        &self,
+        program: &'static str,
+        arguments: Vec<String>,
+        silence: Duration,
+    ) -> Result<(i32, Report), Error> {
+        let answer = self
+            .request(move |session| {
+                let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+                session.run(program, &arguments, Some(silence))
+            })
+            .await;
+        match answer {
+            Ok(Answer::Exited {
+                status,
+                is_output_complete,
+            }) => Ok((status, self.report(is_output_complete))),
+            Err(error) if is_not_found(&error) => Err(Error::NotSupported(program)),
+            // The device did not start the program.
+            Err(error @ console::Error::Refused { .. }) => Err(error.into()),
+            Err(error) if !self.0.is_sent.get() => Err(error.into()),
+            answer => Err(Error::NoResult(
+                answer.err().unwrap_or(console::Error::Protocol),
+            )),
+        }
     }
 
     /// Take the output of the last program. `is_complete` is the value of the session.
-    pub(crate) fn report(&self, is_complete: bool) -> Report {
+    fn report(&self, is_complete: bool) -> Report {
         let is_cut = self.0.is_cut.take();
         Report {
             text: String::from_utf8_lossy(&self.0.output.take())
@@ -133,4 +177,27 @@ impl Requests {
             is_complete: is_complete && !is_cut,
         }
     }
+}
+
+/// Whether `name` is one part of a path, with only characters that have no special
+/// meaning for the shell of the device.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-+".contains(&byte))
+}
+
+pub(crate) fn is_not_found(error: &console::Error) -> bool {
+    matches!(
+        error,
+        console::Error::Refused {
+            code: FailureCode::NotFound,
+            ..
+        }
+    )
+}
+
+pub(crate) fn unexpected(answer: Response) -> Error {
+    answer.err().unwrap_or(console::Error::Protocol).into()
 }
