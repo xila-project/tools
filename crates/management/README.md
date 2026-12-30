@@ -117,7 +117,8 @@ console. Read `applications` again after a change.
   device has a better time. It refuses a time before 2026.
 - Two sessions use the same directory on the device. Do not start two installations at the
   same time: one can remove the files of the other. The device refuses a damaged archive.
-- `Error::NotStored` has no exact reason: the protocol has no code for a full storage.
+- `Error::NotStored` does not tell a full storage from another storage error. An older firmware
+  gives the same failure code for both.
 - The storage must hold the archive and the application at the same time.
 - After a consent for services, `install` sends all files again.
 - On a serial line, the request with a repository name of more than about 45 characters

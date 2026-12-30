@@ -161,7 +161,7 @@ impl Requests {
         {
             Ok(Answer::Done) => Ok(()),
             Err(console::Error::Refused {
-                code: FailureCode::Failed,
+                code: FailureCode::Failed | FailureCode::NoSpace,
                 text,
             }) => Err(Error::NotStored(Report {
                 text,
