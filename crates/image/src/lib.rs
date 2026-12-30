@@ -717,20 +717,15 @@ mod tests {
         // The two blocks of the root directory. The block with the higher
         // revision is in use. The other one keeps the log from before.
         let image = fs::read(&path).unwrap();
-        let block = FLASH_BLOCK_SIZE as usize;
-        let mut logs: Vec<_> = image
-            .chunks_exact(block)
-            .take(2)
-            .map(|block| {
-                let revision = u32::from_le_bytes(block[..4].try_into().unwrap());
-                let length = block.iter().rposition(|&byte| byte != 0xFF).unwrap() + 1;
-                (revision, length)
-            })
-            .collect();
+        let size = FLASH_BLOCK_SIZE as usize;
+        let mut logs = [0, size].map(|start| {
+            let block = &image[start..start + size];
+            let revision = u32::from_le_bytes(block[..4].try_into().unwrap());
+            let length = block.iter().rposition(|&byte| byte != 0xFF).unwrap() + 1;
+            (revision, length)
+        });
         logs.sort_unstable();
-        let [(_, before), (_, after)] = logs[..] else {
-            unreachable!()
-        };
+        let [(_, before), (_, after)] = logs;
         assert!(after < before * 3 / 4, "{after} bytes after {before}");
 
         fs::remove_file(path).unwrap();
