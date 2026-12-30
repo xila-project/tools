@@ -200,6 +200,7 @@ test("each failure of the board has its code", () => {
     [3, "transfer-damaged"],
     [4, "transfer-damaged"],
     [5, "failed"],
+    [7, "storage-full"],
   ]) {
     board.session.remove("/file");
     board.expect(0x08);

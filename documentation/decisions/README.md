@@ -20,3 +20,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0014 | Install an application from the host with one procedure and a private directory | Accepted | 2026-12-29 |
 | 0015 | Change the settings of a device through their files | Accepted | 2026-12-29 |
 | 0016 | Give a web page one function for all management operations | Accepted | 2026-12-29 |
+| 0017 | Compact the directory logs of an image | Accepted | 2026-12-30 |

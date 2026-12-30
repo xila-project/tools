@@ -205,6 +205,7 @@ export type ErrorCode =
   | "not-permitted"
   | "permission-denied"
   | "protocol"
+  | "storage-full"
   | "too-large"
   | "too-long"
   | "transfer-damaged"
@@ -249,7 +250,6 @@ export type OperationErrorCode =
   | "package-busy"
   /** The registry files have more than one application for this archive. */
   | "several-entries"
-  | "storage-full"
   /** The board has a file with an incorrect name in its directory for installations. */
   | "unexpected-file"
   /** The module cannot read the record of the installed application. */

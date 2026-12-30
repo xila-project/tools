@@ -80,9 +80,8 @@ impl FileDrive {
     /// Value of erased NOR flash bytes, written by [`FileDrive::with_flash_erase`].
     pub const ERASED_FLASH_VALUE: u8 = 0xFF;
 
-    /// Size of the stack buffer that [`DirectBaseOperations::write_pattern`]
-    /// fills and writes repeatedly.
-    const PATTERN_BUFFER_SIZE: usize = 4096;
+    /// Size of the stack buffer that an erase writes repeatedly.
+    const ERASE_BUFFER_SIZE: usize = 4096;
 
     /// Open an existing file for reading and writing, with 512-byte blocks.
     ///
@@ -156,40 +155,6 @@ impl FileDrive {
         operation(file).map_err(io_error::map_std_error)
     }
 
-    /// Write `pattern` `count` times from `position`.
-    fn fill(&self, pattern: &[u8], count: usize, position: Size) -> io_error::Result<usize> {
-        if pattern.is_empty() || count == 0 {
-            return Ok(0);
-        }
-        let length = pattern
-            .len()
-            .checked_mul(count)
-            .ok_or(Kind::InvalidArgument)?;
-        // Whole repetitions of the pattern, so that every chunk starts with
-        // its first byte.
-        let mut buffer = [0_u8; Self::PATTERN_BUFFER_SIZE];
-        let chunk = if pattern.len() <= buffer.len() {
-            let repetitions = (buffer.len() / pattern.len()).min(count);
-            let chunk = &mut buffer[..repetitions * pattern.len()];
-            for slot in chunk.chunks_exact_mut(pattern.len()) {
-                slot.copy_from_slice(pattern);
-            }
-            &buffer[..repetitions * pattern.len()]
-        } else {
-            pattern
-        };
-        self.with_file(|file| {
-            file.seek_within(position, length as Size)?;
-            let mut remaining = length;
-            while remaining > 0 {
-                let size = remaining.min(chunk.len());
-                file.file.write_all(&chunk[..size])?;
-                remaining -= size;
-            }
-            Ok(length)
-        })
-    }
-
     /// Erase whole blocks like NOR flash.
     ///
     /// The range is checked against the open file first, even when empty, and
@@ -201,7 +166,7 @@ impl FileDrive {
         }
         self.with_file(|file| {
             file.seek_within(position, size)?;
-            let erased = [Self::ERASED_FLASH_VALUE; Self::PATTERN_BUFFER_SIZE];
+            let erased = [Self::ERASED_FLASH_VALUE; Self::ERASE_BUFFER_SIZE];
             let mut remaining = size;
             while remaining > 0 {
                 let chunk = remaining.min(erased.len() as Size);
@@ -247,16 +212,6 @@ impl DirectBaseOperations for FileDrive {
                 Ok(buffer.len())
             })
         })
-    }
-
-    fn write_pattern(
-        &self,
-        _: &mut Context<'_>,
-        pattern: &[u8],
-        count: usize,
-        position: Size,
-    ) -> Poll<io_error::Result<usize>> {
-        file_system::ready(|| self.fill(pattern, count, position))
     }
 
     fn set_position(&self, current: Size, position: &Position) -> io_error::Result<Size> {
@@ -406,7 +361,7 @@ mod tests {
         );
         assert_eq!(drive.write_sync(&buffer, 2041), Err(Kind::InvalidArgument));
         assert_eq!(
-            drive.write_pattern_sync(&[0xFF], 513, 3 * 512),
+            drive.write_sync(&[0xFF; 513], 3 * 512),
             Err(Kind::InvalidArgument)
         );
         assert_eq!(drive.write_sync(&buffer, 2040).unwrap(), 8);
@@ -438,37 +393,6 @@ mod tests {
             Err(Kind::InvalidArgument)
         );
         drive.close();
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn write_pattern_matches_repeated_writes() {
-        let path = temporary_file(32 * 512);
-        // One byte, a block, a pattern that does not divide the buffer, and a
-        // pattern larger than the buffer.
-        let cases: [(Vec<u8>, usize, u64); 4] = [
-            (vec![0x00], 512, 512),
-            (vec![0xA5; 512], 3, 1024),
-            ((1..=7).collect(), 1000, 3000),
-            ((0..=255).cycle().take(5000).collect(), 2, 4000),
-        ];
-        for (pattern, count, position) in cases {
-            std::fs::write(&path, vec![0x11; 32 * 512]).unwrap();
-            let drive = FileDrive::open(&path).unwrap();
-            assert_eq!(
-                drive.write_pattern_sync(&pattern, count, position).unwrap(),
-                pattern.len() * count
-            );
-            let mut expected = vec![0x11; 32 * 512];
-            let start = position as usize;
-            expected[start..start + pattern.len() * count].copy_from_slice(&pattern.repeat(count));
-            drop(drive);
-            assert_eq!(std::fs::read(&path).unwrap(), expected);
-        }
-        let drive = FileDrive::open(&path).unwrap();
-        assert_eq!(drive.write_pattern_sync(&[], 10, 0).unwrap(), 0);
-        assert_eq!(drive.write_pattern_sync(&[1], 0, 0).unwrap(), 0);
-        drive.unmount().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 

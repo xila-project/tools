@@ -94,6 +94,7 @@ pub fn error(error: &Error) -> JsValue {
             FailureCode::DigestMismatch | FailureCode::SizeMismatch => "transfer-damaged",
             FailureCode::Failed => "failed",
             FailureCode::AuthenticationFailed => "authentication-failed",
+            FailureCode::NoSpace => "storage-full",
         },
         Error::Damaged => "transfer-damaged",
         Error::NoAnswer => "no-answer",

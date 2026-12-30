@@ -464,7 +464,10 @@ fn an_error_before_the_installation_removes_the_files() {
     let organization = "run command_line_shell -c mkdir /data/system/installation/packages/org";
     let root = "write /data/system/installation/root.json";
     for (request, code, error) in [
-        // The storage can be full.
+        ("write", FailureCode::NoSpace, not_stored()),
+        ("data", FailureCode::NoSpace, not_stored()),
+        ("end", FailureCode::NoSpace, not_stored()),
+        // An older firmware has no code for a full storage.
         ("write", FailureCode::Failed, not_stored()),
         (root, FailureCode::Failed, not_stored()),
         ("data", FailureCode::Failed, not_stored()),

@@ -300,6 +300,8 @@ fn format_populate_and_verify(
             };
             let file_system = little_fs::FileSystem::new_format(device, options)?;
             populate::populate(&file_system, source)?;
+            // See documentation/decisions/0017-compact-image-directory-logs.md.
+            file_system.compact()?;
             drop(file_system);
             drive.flush_sync()?;
             Ok(())
@@ -698,6 +700,35 @@ mod tests {
         for path in [first, second] {
             fs::remove_file(path).unwrap();
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_directory_logs_of_an_image_are_compact() {
+        let root = temporary_path("compact-root");
+        fs::create_dir(&root).unwrap();
+        for index in 0..12 {
+            fs::write(root.join(format!("{index}.txt")), b"seeded").unwrap();
+        }
+        let path = temporary_path("compact-image");
+        let geometry = Geometry::raw(FLASH_BLOCK_SIZE);
+        build_with(&path, FLASH_PARTITION_SIZE, Some(&root), geometry).unwrap();
+
+        // The two blocks of the root directory. The block with the higher
+        // revision is in use. The other one keeps the log from before.
+        let image = fs::read(&path).unwrap();
+        let size = FLASH_BLOCK_SIZE as usize;
+        let mut logs = [0, size].map(|start| {
+            let block = &image[start..start + size];
+            let revision = u32::from_le_bytes(block[..4].try_into().unwrap());
+            let length = block.iter().rposition(|&byte| byte != 0xFF).unwrap() + 1;
+            (revision, length)
+        });
+        logs.sort_unstable();
+        let [(_, before), (_, after)] = logs;
+        assert!(after < before * 3 / 4, "{after} bytes after {before}");
+
+        fs::remove_file(path).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

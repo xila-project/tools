@@ -12,13 +12,13 @@ The image engine and Platforms' std file drive both needed a host file-backed bl
 
 ## Decision
 
-The host file-backed block device is the reusable library crate `xila-tools-host-block-device` (`FileDrive`). It keeps fixed geometry and the stricter semantics. Reads and writes transfer the whole buffer (`read_exact` and `write_all`, retrying `Interrupted`). Accesses beyond the file are refused. The file is never extended. `write_pattern` locks and seeks once and writes a 4 KiB stack buffer of the repeated pattern. Block counts above `u32::MAX` are reported as `Size` instead of truncating. NOR erase support (`with_flash_erase`) writes `0xFF` over whole blocks after checking the range. Access is serialized. Concurrent users cannot interleave. `xila-tools-image` re-exports its `FileDrive`. Platforms uses it for its std file drive. The dependency direction stays Tools to Platforms. Platforms depends on this crate, never the reverse.
+The host file-backed block device is the reusable library crate `xila-tools-host-block-device` (`FileDrive`). It keeps fixed geometry and the stricter semantics. Reads and writes transfer the whole buffer (`read_exact` and `write_all`, retrying `Interrupted`). Accesses beyond the file are refused. The file is never extended. Block counts above `u32::MAX` are reported as `Size` instead of truncating. NOR erase support (`with_flash_erase`) writes `0xFF` over whole blocks after checking the range. Access is serialized. Concurrent users cannot interleave. `xila-tools-image` re-exports its `FileDrive`. Platforms uses it for its std file drive. The dependency direction stays Tools to Platforms. Platforms depends on this crate, never the reverse.
 
 ## Impact on the design priorities
 
-- RAM: a 4 KiB stack buffer for pattern writes instead of one write per pattern. No heap.
+- RAM: a 4 KiB stack buffer for an erase. No heap.
 - Flash memory: no device impact.
-- CPU time: fewer syscalls for pattern writes. Not measured.
+- CPU time: not measured.
 - Security and stability: bounds checks and full transfers prevent partial block writes that LittleFS would reject. Serialization prevents interleaved writes.
 - Maintainability: one driver implementation for the image engine and the host drive.
 
