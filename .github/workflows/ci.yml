@@ -110,4 +110,11 @@ jobs:
           QUALITY: ${{ needs.quality.result }}
           CARGO: ${{ needs.cargo.result }}
           HOSTS: ${{ needs.hosts.result }}
-        run: test "$QUALITY" = success && test "$CARGO" = success && test "$HOSTS" = success
+          EVENT: ${{ github.event_name }}
+        # GitHub cancels a build of `hosts` when no runner is free for it, which is
+        # frequent for macOS. This is not a fault of the commit, so a push to `main`
+        # accepts it. The result does not tell which of the two builds was cancelled.
+        run: |
+          test "$QUALITY" = success
+          test "$CARGO" = success
+          test "$HOSTS" = success || test "$EVENT:$HOSTS" = push:cancelled
