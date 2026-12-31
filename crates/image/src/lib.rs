@@ -790,6 +790,78 @@ mod tests {
         fs::remove_dir_all(bundles).unwrap();
     }
 
+    /// The device starts a Python program only with the execute permission, which must not
+    /// reach a file that a WebAssembly package hides.
+    #[test]
+    fn only_the_programs_of_a_native_bundle_are_executable() {
+        use file_system::{AttributeFlags, Attributes, FileSystemOperations, Permissions};
+        use package_manifest::{FORMAT_VERSION, Manifest, ManifestFile, XilaVersion};
+
+        const PROGRAM: &str = "executables/main.py";
+        const LIBRARY: &str = "executables/units/__init__.py";
+        let root = temporary_path("bundle-modes");
+        let manifest = |target: &str| {
+            let files = [PROGRAM, LIBRARY].map(|path| ManifestFile {
+                path: path.into(),
+                size: 4,
+                sha256: "0".repeat(64),
+            });
+            let manifest = Manifest {
+                schema: Some(package_manifest::SCHEMA_URL.into()),
+                format_version: FORMAT_VERSION,
+                name: "example.xila.program".into(),
+                version: "1.0.0".into(),
+                target: target.into(),
+                xila_version: XilaVersion::new(0, 1),
+                capabilities: Vec::new(),
+                files: files.into(),
+                metadata: None,
+            };
+            package_manifest::encode(&manifest).unwrap()
+        };
+        let cases = [
+            ("python", manifest("micropython"), 0o555),
+            ("native", manifest("thumbv7em-none-eabihf"), 0o555),
+            ("webassembly", manifest("wasm32-wasip1"), 0o644),
+            ("invalid", "manifest".into(), 0o644),
+        ];
+        for (name, manifest, _) in &cases {
+            let bundle = root.join(format!("applications/bundles/{name}"));
+            for (path, content) in [
+                (".xila/manifest.json", manifest.as_str()),
+                (PROGRAM, "main"),
+                (LIBRARY, "unit"),
+            ] {
+                let path = bundle.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content).unwrap();
+            }
+        }
+        let image = temporary_path("bundle-modes-image");
+        let geometry = Geometry::raw(FLASH_BLOCK_SIZE);
+        build_with(&image, FLASH_PARTITION_SIZE, Some(&root), geometry).unwrap();
+        let file_system = mount_flash(&image, FLASH_BLOCK_SIZE).unwrap();
+        for (name, _, program) in &cases {
+            for (path, mode) in [
+                (PROGRAM, *program),
+                (LIBRARY, 0o644),
+                (".xila/manifest.json", 0o644),
+            ] {
+                let path = format!("/applications/bundles/{name}/{path}");
+                let mut attributes = Attributes::new().set_mask(AttributeFlags::all());
+                file_system
+                    .get_attributes(path.as_str().as_ref(), &mut attributes)
+                    .unwrap();
+                let expected = Permissions::from_octal(mode).unwrap();
+                assert_eq!(attributes.get_permissions(), Some(&expected), "{path}");
+                assert_eq!(attributes.get_user(), Some(&users::UserIdentifier::ROOT));
+            }
+        }
+        drop(file_system);
+        fs::remove_file(image).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn raw_images_accept_the_smallest_geometry() {
         for block_size in [

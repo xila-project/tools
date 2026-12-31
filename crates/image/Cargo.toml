@@ -16,6 +16,7 @@ file_system = { workspace = true }
 host_block_device = { workspace = true }
 little_fs = { workspace = true }
 memory = { workspace = true }
+package_manifest = { workspace = true }
 users = { workspace = true }
 critical-section = { workspace = true, features = ["std"] }
 # Core's task crate references Embassy's `__pender` and leaves the executor
