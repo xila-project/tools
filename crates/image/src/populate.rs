@@ -4,8 +4,12 @@ use file_system::{
     AccessFlags, AttributeFlags, Attributes, BaseOperations, Context, FileSystemOperations, Kind,
     Permissions, SynchronousOperations,
 };
+use package_manifest::{
+    EXECUTABLES_DIRECTORY, IndexedManifest, MAX_MANIFEST_BYTES, is_webassembly,
+};
 use std::{fs, io::Read};
 const BUFFER_SIZE: usize = 4096;
+const BUNDLES: &str = "/applications/bundles";
 
 pub fn validate(root: &Directory) -> Result<()> {
     for name in root.names()? {
@@ -19,11 +23,28 @@ pub fn validate(root: &Directory) -> Result<()> {
     Ok(())
 }
 
-fn attributes(path: &str, kind: Kind) -> Attributes {
+/// Whether `bundle` holds a package with the rights of native code, for example a Python
+/// package. A bundle without a valid manifest does not get these rights.
+fn is_native_bundle(bundle: &Directory) -> bool {
+    let mut bytes = Vec::new();
+    if let Ok(Entry::Directory(metadata)) = bundle.open_child(".xila")
+        && let Ok(Entry::File(file)) = metadata.open_child("manifest.json")
+    {
+        // The part of a file that cannot be read completely is not a valid manifest.
+        let _ = file.take(MAX_MANIFEST_BYTES as u64).read_to_end(&mut bytes);
+    }
+    IndexedManifest::decode_signed(bytes).is_ok_and(|manifest| !is_webassembly(manifest.target()))
+}
+
+/// `programs` is the directory of the programs of a package with the rights of native code. Each
+/// file directly in it gets the execute permission, as the installer of the device gives it.
+fn attributes(path: &str, kind: Kind, programs: Option<&str>) -> Attributes {
+    let parent = path.rsplit_once('/').map(|(parent, _)| parent);
     let permissions = if path.starts_with("/applications/executables/")
         || path.starts_with("/applications/libraries/")
         || path.starts_with("/system/executables/")
         || path.starts_with("/system/libraries/")
+        || (kind == Kind::File && programs == parent)
     {
         0o555
     } else if kind == Kind::Directory {
@@ -64,26 +85,31 @@ fn attributes(path: &str, kind: Kind) -> Attributes {
 }
 
 pub fn populate(file_system: &little_fs::FileSystem, root: Option<&Directory>) -> Result<()> {
-    file_system.set_attributes("/".as_ref(), &attributes("/", Kind::Directory))?;
+    file_system.set_attributes("/".as_ref(), &attributes("/", Kind::Directory, None))?;
     if let Some(root) = root {
-        visit(file_system, root, "", false)?;
+        visit(file_system, root, "", None, false)?;
     }
     Ok(())
 }
 
 pub fn verify(file_system: &little_fs::FileSystem, root: Option<&Directory>) -> Result<()> {
-    verify_attributes(file_system, "/", Kind::Directory)?;
+    verify_attributes(file_system, "/", Kind::Directory, None)?;
     if let Some(root) = root {
-        visit(file_system, root, "", true)?;
+        visit(file_system, root, "", None, true)?;
     }
     Ok(())
 }
 
-fn verify_attributes(file_system: &little_fs::FileSystem, path: &str, kind: Kind) -> Result<()> {
+fn verify_attributes(
+    file_system: &little_fs::FileSystem,
+    path: &str,
+    kind: Kind,
+    programs: Option<&str>,
+) -> Result<()> {
     // Size/links are computed by the filesystem rather than stored attributes.
     let mut actual = Attributes::new().set_mask(AttributeFlags::all());
     file_system.get_attributes(path.as_ref(), &mut actual)?;
-    let expected = attributes(path, kind);
+    let expected = attributes(path, kind, programs);
     if actual.get_kind() != expected.get_kind()
         || actual.get_permissions() != expected.get_permissions()
         || actual.get_user() != expected.get_user()
@@ -103,6 +129,7 @@ fn visit(
     file_system: &little_fs::FileSystem,
     root: &Directory,
     parent: &str,
+    programs: Option<&str>,
     verify: bool,
 ) -> Result<()> {
     for name in root.names()? {
@@ -113,11 +140,11 @@ fn visit(
             Entry::File(_) => Kind::File,
         };
         if verify {
-            verify_attributes(file_system, &path, kind)?;
+            verify_attributes(file_system, &path, kind, programs)?;
         } else {
             // The attributes are written with the entry, in its creation
             // commits (xila-project/core#878).
-            let entry_attributes = attributes(&path, kind);
+            let entry_attributes = attributes(&path, kind, programs);
             match &entry {
                 Entry::Directory(_) => {
                     file_system.create_directory(path.as_str().as_ref(), &entry_attributes)?
@@ -128,7 +155,12 @@ fn visit(
             }
         }
         match entry {
-            Entry::Directory(directory) => visit(file_system, &directory, &path, verify)?,
+            Entry::Directory(directory) => {
+                let own = (parent == BUNDLES && is_native_bundle(&directory))
+                    .then(|| format!("{path}/{EXECUTABLES_DIRECTORY}"));
+                let programs = own.as_deref().or(programs);
+                visit(file_system, &directory, &path, programs, verify)?
+            }
             Entry::File(file) => copy_or_verify(file_system, file, &path, verify)?,
         }
     }

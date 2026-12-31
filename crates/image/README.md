@@ -2,6 +2,8 @@
 
 Build and verify Xila file system images: LittleFS on a Xila MBR partition or on a raw flash partition
 
+The engine selects the owner and the permissions of each entry, and ignores those of the source. In `/applications/bundles/<package>/executables/`, a file is executable only if the manifest of the package has a target that does not start with `wasm32-`. The installer of the device has the same rule.
+
 ## Design decisions
 
 - [0001. Keep one xila command line with engines in library crates](../../documentation/decisions/0001-one-command-line-with-library-engines.md)
